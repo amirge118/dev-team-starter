@@ -1,0 +1,90 @@
+# dev-team-starter
+
+A generic AI software team for Claude Code. Each project tailors it through one file, `.claude/dev-team.json`. The plugin itself holds no project facts: no tracker site, keys, stack, branches or language are hard-coded.
+
+## Toolchain first: the principle behind every project
+**Goal:** every project runs on a toolchain chosen deliberately, per technology layer, before the team builds or reviews anything. That covers languages, infrastructure, databases, CI and security.
+
+**Reason:** the team's output is only as trustworthy as the checks it can run. Agents work with what is installed and configured. Without a chosen toolchain they fall back to reading code, and whole layers go unverified without anyone noticing. In the first real adoption, no shell linter or image scanner existed, and nobody checked the firewall config. The security review was a careful reading and nothing more.
+
+**How:** the plugin holds the method (`skills/team-playbook/references/toolchain.md`) and a short catalog per layer (`references/layers/`). Each project records its own choices in `docs/TOOLING.md` and wires the gating tools into `commands.*`. Discovery runs at setup or adoption, and again when an ADR adds a technology. The session-start hook flags a layer that appears in the repo but isn't declared. Installing a tool always needs the user's approval.
+
+## Components
+
+| Kind | Name | Role |
+|---|---|---|
+| Skill | `team-lead` | Main session as Team Lead: stages, gates, sprints, delegation, review, merge |
+| Skill | `team-lite` | Fast path for small changes: one item → one dev → QA (+ security) → merge |
+| Skill | `team-status` | Read-only progress report from the configured tracker, GitHub and deployments |
+| Skill | `project-setup` | Creates or syncs `.claude/dev-team.json`, the project `.mcp.json`, `docs/STATUS.md` and tracker scaffolding |
+| Skill | `project-adopt` | Onboards an existing codebase: read-only scan, baseline, as-is architecture, security and test audits, backlog |
+| Skill | `team-playbook` | Shared rules, the config reference, adapters (`trackers/`, `integrations/`, `stacks/`) and templates |
+| Extras (not loaded) | `extras/ui-ux-pro-max`, `extras/redesign-existing-projects` | Optional design skills, installed per UI project (see `extras/README.md`) |
+| Agents | `product-manager`, `software-architect`, `ux-ui-designer` | Planning and design (`opus`) |
+| Agents | `frontend-developer`, `backend-developer`, `qa-engineer` | Build and test (`sonnet`, each in its own git worktree) |
+| Agent | `security-reviewer` | Read-only security review (`opus`, tools limited to Read/Grep/Glob/Bash) |
+| Agent | `devops-engineer` | Repo, CI/CD, environments, releases (`sonnet`) |
+| Hooks | `hooks/hooks.json` | Safety guard, secret scan on commit, config-drift report at session start |
+| Evals | `evals/` | Six routing and behavior cases for `claude plugin eval` |
+
+## Per-project adaptation
+1. Install or load the plugin, open the project, and run `/project-setup` (new project) or `/project-adopt` (existing code).
+2. The skill asks only what it can't detect, then writes:
+   - `.claude/dev-team.json`: tracker, stack pack, commands, branches, integrations, modules, gates and language (see `skills/team-playbook/references/config.md`);
+   - `.mcp.json`: only the MCP servers the project enabled, from `templates/project/mcp/`;
+   - `docs/STATUS.md`, `docs/LESSONS.md`, and `docs/BACKLOG.md` when the local tracker is used.
+3. Every session start, the hook prints the active config and any drift, such as an integration that is enabled but missing from `.mcp.json`. Run `/project-setup` again to sync.
+
+### Options per project
+| Area | Options |
+|---|---|
+| Tracker | `local` (default, `docs/BACKLOG.md`), `jira`, `linear`, `github` |
+| Stack pack | `generic`, `nextjs-supabase`; add more in `references/stacks/` + `templates/stacks/` |
+| Layers | `stack.layers`: `shell`, `python`, `node-typescript`, `postgres`, `docker`, `linux-host`, `github-actions` (catalog in `references/layers/`); any other name is allowed and researched |
+| Toolchain | per project in `docs/TOOLING.md`; gate tools in `commands.lint`/`typecheck`/`test`/`e2e`/`build`/`security_scan` |
+| Environments | `environments`: where the system runs and which one is production, with `access_patterns` the guard asks on (for production that is a VM, host or database, not a branch) |
+| Integrations | Figma, Vercel, Supabase (MCP scoped to the staging project), GitHub MCP (optional; `gh` CLI is the default) |
+| Modules | security review (on); design intelligence and anti-generic audit (off; need the extras installed in the project) |
+| Git approvals | `approvals.*`: commit, push/PR and merge are **off by default** and turned on only by the user's explicit answer in setup (recorded in the project `CLAUDE.md`, enforced by the hook) |
+| Gates | plan, design, release (production commands still need approval through the hooks) |
+| Language | `language.user` for chat, `language.docs` for docs. Code, commits, PRs and reviews are always English |
+
+## Skills vs agents
+Agents do the specialist work in their own context; a subagent cannot start other agents. The skills are the parts that must run in the main session: orchestration (`team-lead`, `team-lite`), onboarding (`project-setup`, `project-adopt`) and the read-only report (`team-status`). `team-playbook` is preloaded into every agent so shared rules are written once. Where you already have skills such as `develop-with-tests`, `rules-gate`, `testing-strategy` or `review-secure-backend-change`, the agents use them instead of their own fallback procedure (playbook section 3a).
+
+## Hooks
+- **PreToolUse guard** (`hooks/scripts/guard.py`): **asks** before production and destructive actions, and **denies** commits that contain likely secrets or `.env` files.
+  - Production and destructive actions include: force push, direct push to the integration or production branch, `git reset --hard`, `vercel --prod`/promote/rollback/domains, `supabase db push`, any command or MCP call that names the production Supabase ref, destructive SQL through a DB client or MCP, and repo, release or secret deletion.
+  - The commit check uses gitleaks when it is installed and built-in patterns otherwise.
+  - Projects can add regexes in `guard.extra_ask_patterns`.
+  - Commands that match a production environment's `access_patterns` need approval.
+  - With a project config, `git commit` needs approval unless `approvals.agents_commit_feature_branches` is true. Heredoc bodies that are only written to a file don't count as commands.
+  - The secret check names only the files whose added lines matched, and ignores env references such as `os.environ/NAME`.
+- **SessionStart** (`hooks/scripts/session_start.py`): config summary plus drift report, or a pointer to setup when the config is missing. The report covers:
+  - a v1 config that needs migrating;
+  - layers present in the repo but not in `stack.layers`;
+  - a missing `docs/TOOLING.md`;
+  - a github tracker with no repo.
+- Requires `python3`. If Python is missing or the script errors, the hooks fail open with a message on stderr; they never block every tool.
+- Tests: `python3 -I -B hooks/tests/test_hooks.py`.
+
+## Evals
+```bash
+claude plugin eval ./dev-team-starter --scaffold --runs 1 --no-publish
+```
+- `--scaffold` is needed because four cases build a fixture repo with `scaffold.sh`.
+- Each run is a real Claude session billed to your account. Start with `--case <name> --runs 1`, and use `--max-cost-usd` for a hard ceiling.
+- Cases: new project → setup, lite mode for a typo fix, adopting an existing repo, Hebrew status from the local backlog, security routing before merge, and a negative case (an unrelated question doesn't trigger team skills).
+
+## Requirements
+- Git, the GitHub CLI (`gh auth login`), Python 3. gitleaks is optional.
+- The runtime of whatever stack the project uses.
+- MCP servers only for the integrations a project enables. The user authenticates each one with `/mcp`.
+- Agents never ask for secrets in chat. Secret **names** are listed, and the user sets the values (`gh secret set`, hosting dashboard).
+
+## Known limits
+- The hooks are a safety net, not a sandbox: they match command text. GitHub branch protection and protected Environments remain the real enforcement for production.
+- Worktree isolation needs a git repository with at least one commit, so on a brand-new project the devops bootstrap runs first. A worktree holds only the committed `HEAD`. During adoption of a repo with uncommitted code, reviewers read the main checkout by absolute path.
+- Config schema 2 adds `stack.layers`, `environments` and `commands.security_scan`. v1 configs keep working; the session hook flags them and `project-setup` (sync) migrates them.
+- Layer detection at session start is a shallow file-name scan (depth 4, at most 5,000 files). It is a hint only; the user decides in `project-setup`.
+- MCP tool names differ between connector versions; the adapters tell agents to inspect schemas instead of guessing.

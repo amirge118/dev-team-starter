@@ -1,0 +1,17 @@
+[
+  {"name": "type:feature", "color": "1f883d", "description": "New functionality"},
+  {"name": "type:bug", "color": "d1242f", "description": "Something is broken"},
+  {"name": "type:chore", "color": "8c959f", "description": "Maintenance, tooling, config"},
+  {"name": "type:docs", "color": "0969da", "description": "Documentation"},
+  {"name": "area:frontend", "color": "a371f7", "description": "Next.js / UI"},
+  {"name": "area:backend", "color": "bf8700", "description": "Supabase / server"},
+  {"name": "area:devops", "color": "57606a", "description": "CI/CD, infra"},
+  {"name": "area:design", "color": "e85aad", "description": "UX/UI, Figma"},
+  {"name": "size:S", "color": "c2e0c6", "description": "< half a day"},
+  {"name": "size:M", "color": "fef2c0", "description": "~1 day"},
+  {"name": "size:L", "color": "f9d0c4", "description": "> 1 day, consider splitting"},
+  {"name": "priority:P0", "color": "b60205", "description": "Must have for milestone"},
+  {"name": "priority:P1", "color": "d93f0b", "description": "Should have"},
+  {"name": "priority:P2", "color": "fbca04", "description": "Nice to have"},
+  {"name": "blocked", "color": "000000", "description": "Waiting on a decision or dependency"}
+]

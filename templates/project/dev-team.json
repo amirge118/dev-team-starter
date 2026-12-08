@@ -1,0 +1,79 @@
+{
+  "schema_version": 2,
+  "project": {
+    "name": "",
+    "summary": ""
+  },
+  "language": {
+    "user": "en",
+    "docs": "en"
+  },
+  "mode": {
+    "default": "full"
+  },
+  "stack": {
+    "pack": "generic",
+    "layers": [],
+    "package_manager": ""
+  },
+  "commands": {
+    "install": "",
+    "lint": "",
+    "typecheck": "",
+    "test": "",
+    "e2e": "",
+    "build": "",
+    "security_scan": ""
+  },
+  "branches": {
+    "integration": "main",
+    "production": "main"
+  },
+  "environments": [],
+  "tracker": {
+    "type": "local",
+    "site": "",
+    "cloud_id": "",
+    "project_key": "",
+    "board_id": "",
+    "team": "",
+    "repo": ""
+  },
+  "integrations": {
+    "figma": {
+      "enabled": false,
+      "file_url": ""
+    },
+    "vercel": {
+      "enabled": false,
+      "team": "",
+      "project": ""
+    },
+    "supabase": {
+      "enabled": false,
+      "staging_project_ref": "",
+      "production_project_ref": ""
+    },
+    "github_mcp": {
+      "enabled": false
+    }
+  },
+  "modules": {
+    "design_intelligence": false,
+    "anti_generic_audit": false,
+    "security_review": true
+  },
+  "gates": {
+    "plan": true,
+    "design": true,
+    "release": true
+  },
+  "approvals": {
+    "agents_commit_feature_branches": false,
+    "agents_push_and_open_prs": false,
+    "lead_merges_to_integration": false
+  },
+  "guard": {
+    "extra_ask_patterns": []
+  }
+}

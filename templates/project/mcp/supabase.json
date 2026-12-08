@@ -1,0 +1,1 @@
+{ "Supabase": { "type": "http", "url": "https://mcp.supabase.com/mcp?project_ref=<STAGING_PROJECT_REF>" } }

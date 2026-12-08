@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""End-to-end tests for the dev-team-starter hooks.
+
+Runs the real hook scripts as subprocesses with hook-event JSON on stdin, in a
+temporary git repository. Run: python3 -I hooks/tests/test_hooks.py
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+GUARD = os.path.join(ROOT, "hooks", "scripts", "guard.py")
+SESSION = os.path.join(ROOT, "hooks", "scripts", "session_start.py")
+
+CONFIG = {
+    "schema_version": 1,
+    "project": {"name": "demo"},
+    "language": {"user": "he", "docs": "en"},
+    "stack": {"pack": "nextjs-supabase"},
+    "branches": {"integration": "develop", "production": "prod"},
+    "tracker": {"type": "local"},
+    "integrations": {
+        "supabase": {"enabled": True, "staging_project_ref": "stagingref123", "production_project_ref": "prodref999"},
+        "figma": {"enabled": True},
+    },
+    "gates": {"plan": True, "design": False, "release": True},
+    "guard": {"extra_ask_patterns": ["\\bmake\\s+deploy\\b"]},
+    "approvals": {"agents_commit_feature_branches": True, "agents_push_and_open_prs": True, "lead_merges_to_integration": True},
+}
+
+
+def run(script, event, project):
+    env = {"PATH": os.environ["PATH"], "CLAUDE_PROJECT_DIR": project, "CLAUDE_PLUGIN_ROOT": ROOT, "HOME": os.environ.get("HOME", "")}
+    res = subprocess.run([sys.executable, "-I", script], input=json.dumps(event), capture_output=True, text=True, env=env, timeout=60)
+    return res
+
+
+def decision(res):
+    if not res.stdout.strip():
+        return None
+    return json.loads(res.stdout)["hookSpecificOutput"]["permissionDecision"]
+
+
+class GuardTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.project = cls.tmp.name
+        os.makedirs(os.path.join(cls.project, ".claude"))
+        with open(os.path.join(cls.project, ".claude", "dev-team.json"), "w") as fh:
+            json.dump(CONFIG, fh)
+        g = lambda *a: subprocess.run(["git", *a], cwd=cls.project, check=True, capture_output=True)
+        g("init", "-q")
+        g("config", "user.email", "test@example.invalid")
+        g("config", "user.name", "test")
+        with open(os.path.join(cls.project, "README.md"), "w") as fh:
+            fh.write("demo\n")
+        g("add", "README.md")
+        g("commit", "-qm", "init")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def bash(self, command):
+        return decision(run(GUARD, {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": self.project}, self.project))
+
+    def mcp(self, name, tool_input):
+        return decision(run(GUARD, {"tool_name": name, "tool_input": tool_input, "cwd": self.project}, self.project))
+
+    def write(self, path, content):
+        return decision(run(GUARD, {"tool_name": "Write", "tool_input": {"file_path": path, "content": content}, "cwd": self.project}, self.project))
+
+    # --- Bash: asks
+    def test_ask_production_and_destructive_bash(self):
+        for cmd in [
+            "git push --force origin feat/T-1-x",
+            "git push origin prod",
+            "git push origin HEAD:develop",
+            "git reset --hard HEAD~1",
+            "vercel deploy --prod",
+            "vercel promote https://x.vercel.app",
+            "supabase db push",
+            "supabase functions deploy hello --project-ref prodref999",
+            "psql $DB -c 'DROP TABLE users'",
+            "supabase db execute 'delete from bookings'",
+            "gh repo delete me/app --yes",
+            "terraform destroy",
+            "make deploy",  # project extra pattern
+        ]:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.bash(cmd), "ask")
+
+    # --- Bash: allowed (no decision)
+    def test_allow_normal_bash(self):
+        for cmd in [
+            "git push -u origin feat/T-12-time-slot-picker",
+            "git status",
+            "pnpm test",
+            "supabase db push --dry-run",
+            "supabase functions deploy hello --project-ref stagingref123",
+            "rg 'DROP TABLE' docs/",
+            "psql $DB -c 'delete from bookings where id = 1'",
+            "vercel deploy",
+            "rm -rf ./node_modules",
+            "gh pr merge 12 --squash --delete-branch",
+        ]:
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.bash(cmd))
+
+    # --- commit secret scan
+    def test_commit_with_secret_is_denied_and_clean_commit_allowed(self):
+        cfg_path = os.path.join(self.project, "config.ts")
+        with open(cfg_path, "w") as fh:
+            fh.write('export const key = "ghp_' + "A" * 36 + '";\n')
+        subprocess.run(["git", "add", "config.ts"], cwd=self.project, check=True)
+        self.assertEqual(self.bash("git commit -m 'feat: add config [T-1]'"), "deny")
+        with open(cfg_path, "w") as fh:
+            fh.write("export const key = process.env.API_KEY;\n")
+        subprocess.run(["git", "add", "config.ts"], cwd=self.project, check=True)
+        self.assertIsNone(self.bash("git commit -m 'feat: add config [T-1]'"))
+
+    def test_env_reference_is_not_a_secret_and_hits_name_the_right_file(self):
+        g = lambda *a: subprocess.run(["git", *a], cwd=self.project, check=True, capture_output=True)
+        with open(os.path.join(self.project, "config.yaml"), "w") as fh:
+            fh.write("api_key: os.environ/ANTHROPIC_API_KEY\n")
+        with open(os.path.join(self.project, "other.md"), "w") as fh:
+            fh.write("plain text\n")
+        g("add", "config.yaml", "other.md")
+        try:
+            self.assertIsNone(self.bash("git commit -m 'chore: env reference'"))
+            leak = "API_KEY=" + "Zq8" * 8
+            with open(os.path.join(self.project, "leak.env.txt"), "w") as fh:
+                fh.write(leak + "\n")
+            g("add", "leak.env.txt")
+            res = run(GUARD, {"tool_name": "Bash", "tool_input": {"command": "git commit -m x"}, "cwd": self.project}, self.project)
+            reason = json.loads(res.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+            self.assertIn("leak.env.txt", reason)
+            self.assertNotIn("other.md", reason)
+        finally:
+            g("reset", "-q", "HEAD", "--", ".")
+            for f in ("config.yaml", "other.md", "leak.env.txt"):
+                os.remove(os.path.join(self.project, f))
+
+    def test_commit_of_env_file_is_denied(self):
+        with open(os.path.join(self.project, ".env.local"), "w") as fh:
+            fh.write("NEXT_PUBLIC_SITE_URL=http://localhost:3000\n")
+        subprocess.run(["git", "add", "-f", ".env.local"], cwd=self.project, check=True)
+        try:
+            self.assertEqual(self.bash("git commit -m 'chore: env'"), "deny")
+        finally:
+            subprocess.run(["git", "rm", "-q", "--cached", ".env.local"], cwd=self.project, check=True)
+
+    # --- Write/Edit
+    def test_write_rules(self):
+        self.assertEqual(self.write(".env.local", "A=1\n"), "ask")
+        self.assertIsNone(self.write(".env.example", "SUPABASE_SERVICE_ROLE_KEY=\n"))
+        self.assertEqual(self.write("src/x.ts", "const k = 'sk_live_" + "a" * 24 + "';"), "ask")
+        self.assertIsNone(self.write("src/x.ts", "export const ok = 1;\n"))
+
+    # --- MCP
+    def test_mcp_rules(self):
+        self.assertEqual(self.mcp("mcp__Supabase__apply_migration", {"project_id": "prodref999", "query": "create table t(id int)"}), "ask")
+        self.assertIsNone(self.mcp("mcp__Supabase__apply_migration", {"project_id": "stagingref123", "query": "create table t(id int)"}))
+        self.assertEqual(self.mcp("mcp__Supabase__execute_sql", {"project_id": "stagingref123", "query": "drop table t"}), "ask")
+        self.assertEqual(self.mcp("mcp__Supabase__delete_branch", {"branch_id": "x"}), "ask")
+        self.assertEqual(self.mcp("mcp__Supabase__create_branch", {"project_id": "stagingref123"}), "ask")
+        self.assertIsNone(self.mcp("mcp__github__create_branch", {"branch": "feat/x"}))
+        self.assertIsNone(self.mcp("mcp__Supabase__list_tables", {"project_id": "prodref999"}))
+        self.assertIsNone(self.mcp("mcp__context7__query-docs", {"query": "how to drop table safely"}))
+        self.assertEqual(self.mcp("mcp__Vercel__deploy_to_vercel", {"target": "production"}), "ask")
+        self.assertIsNone(self.mcp("mcp__Atlassian__createJiraIssue", {"summary": "Add picker"}))
+
+    def test_invalid_input_fails_open(self):
+        res = subprocess.run([sys.executable, "-I", GUARD], input="not json", capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0)
+        self.assertEqual(res.stdout.strip(), "")
+
+
+class ApprovalTests(unittest.TestCase):
+    def test_push_pr_and_merge_ask_when_not_approved(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, ".claude"))
+            cfg = dict(CONFIG, approvals={"agents_commit_feature_branches": True, "agents_push_and_open_prs": False, "lead_merges_to_integration": False})
+            with open(os.path.join(d, ".claude", "dev-team.json"), "w") as fh:
+                json.dump(cfg, fh)
+            for cmd in ["git push -u origin feat/T-12-x", "gh pr create --base develop --title x", "gh pr merge 12 --squash"]:
+                with self.subTest(cmd=cmd):
+                    res = run(GUARD, {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": d}, d)
+                    self.assertEqual(decision(res), "ask")
+            self.assertIsNone(decision(run(GUARD, {"tool_name": "Bash", "tool_input": {"command": "git commit -m x"}, "cwd": d}, d)))
+
+    def test_commit_asks_when_not_approved_and_only_with_a_config(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, ".claude"))
+            cfg = dict(CONFIG, approvals={"agents_commit_feature_branches": False, "agents_push_and_open_prs": True, "lead_merges_to_integration": True})
+            with open(os.path.join(d, ".claude", "dev-team.json"), "w") as fh:
+                json.dump(cfg, fh)
+            ask = lambda c: decision(run(GUARD, {"tool_name": "Bash", "tool_input": {"command": c}, "cwd": d}, d))
+            for cmd in ["git commit -m 'feat: x'", "git add a.txt && git commit -m x", "bash <<'EOF'\ngit commit -m x\nEOF"]:
+                with self.subTest(cmd=cmd):
+                    self.assertEqual(ask(cmd), "ask")
+            self.assertIsNone(ask("git status"))
+            # Text that only mentions a commit inside a heredoc written to a file is not a commit.
+            self.assertIsNone(ask("cat > notes.py <<'EOF'\nrun('git add a.txt && git commit -m x')\nEOF"))
+        with tempfile.TemporaryDirectory() as d:
+            # No config: the plugin does not gate commits in projects that never set it up.
+            self.assertIsNone(decision(run(GUARD, {"tool_name": "Bash", "tool_input": {"command": "git commit -m x"}, "cwd": d}, d)))
+
+    def test_production_environment_access_asks(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, ".claude"))
+            cfg = dict(CONFIG, environments=[
+                {"name": "agent-lab", "kind": "vm", "production": True,
+                 "access_patterns": [r"\blimactl\s+(?:shell|copy|stop|delete)\b[^|;&]*\bagent-lab\b(?!-)", "[("]},
+                {"name": "rehearsal", "kind": "vm", "production": False, "access_patterns": [r"\blimactl\s+shell\s+agent-lab-rebuild\b"]},
+            ])
+            with open(os.path.join(d, ".claude", "dev-team.json"), "w") as fh:
+                json.dump(cfg, fh)
+            ask = lambda c: decision(run(GUARD, {"tool_name": "Bash", "tool_input": {"command": c}, "cwd": d}, d))
+            self.assertEqual(ask("limactl shell agent-lab sudo systemctl restart hermes-gateway"), "ask")
+            self.assertIsNone(ask("limactl shell agent-lab-rebuild true"))  # non-production environment
+            self.assertIsNone(ask("limactl list"))
+            res = run(GUARD, {"tool_name": "Bash", "tool_input": {"command": "ls"}, "cwd": d}, d)
+            self.assertIn("invalid access pattern", res.stderr)  # a bad regex is reported, not fatal
+
+    def test_missing_config_defaults_to_ask_for_push(self):
+        with tempfile.TemporaryDirectory() as d:
+            res = run(GUARD, {"tool_name": "Bash", "tool_input": {"command": "git push origin feat/x"}, "cwd": d}, d)
+            self.assertEqual(decision(res), "ask")
+
+
+class SessionStartTests(unittest.TestCase):
+    def test_no_config_in_repo_suggests_setup(self):
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run(["git", "init", "-q"], cwd=d, check=True)
+            out = run(SESSION, {"cwd": d}, d).stdout
+            self.assertIn("no .claude/dev-team.json", out)
+
+    def test_not_a_project_is_silent(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(run(SESSION, {"cwd": d}, d).stdout.strip(), "")
+
+    def test_drift_reported(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, ".claude"))
+            with open(os.path.join(d, ".claude", "dev-team.json"), "w") as fh:
+                json.dump(CONFIG, fh)
+            with open(os.path.join(d, ".mcp.json"), "w") as fh:
+                json.dump({"mcpServers": {"Supabase": {"type": "http", "url": "x"}}}, fh)
+            out = run(SESSION, {"cwd": d}, d).stdout
+            self.assertIn("tracker=local", out)
+            self.assertIn("not in project .mcp.json: figma", out)
+            self.assertIn("docs/BACKLOG.md is missing", out)
+            self.assertIn("docs/STATUS.md is missing", out)
+
+    def test_v1_config_is_flagged_for_migration(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, ".claude"))
+            with open(os.path.join(d, ".claude", "dev-team.json"), "w") as fh:
+                json.dump(CONFIG, fh)
+            self.assertIn("schema_version is 1, current is 2", run(SESSION, {"cwd": d}, d).stdout)
+
+    def test_v2_reports_undeclared_layers_tooling_and_github_repo(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, ".claude"))
+            os.makedirs(os.path.join(d, "infra", "svc"))
+            os.makedirs(os.path.join(d, "node_modules", "x"))
+            for rel in ["infra/deploy.sh", "infra/svc/app.service", "infra/compose.yaml", "node_modules/x/package.json"]:
+                with open(os.path.join(d, rel), "w") as fh:
+                    fh.write("x\n")
+            cfg = dict(CONFIG, schema_version=2, stack={"pack": "generic", "layers": ["shell"]},
+                       tracker={"type": "github", "repo": ""},
+                       environments=[{"name": "agent-lab", "kind": "vm", "production": True, "access_patterns": []}])
+            with open(os.path.join(d, ".claude", "dev-team.json"), "w") as fh:
+                json.dump(cfg, fh)
+            out = run(SESSION, {"cwd": d}, d).stdout
+            self.assertIn("layers=shell", out)
+            self.assertIn("production environments=agent-lab", out)
+            self.assertIn("not in stack.layers: docker, linux-host", out)
+            self.assertNotIn("node-typescript", out)  # node_modules is skipped
+            self.assertIn("docs/TOOLING.md is missing", out)
+            self.assertIn("tracker.repo is empty", out)
+            self.assertNotIn("schema_version is", out)
+
+    def test_invalid_config_reported(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, ".claude"))
+            with open(os.path.join(d, ".claude", "dev-team.json"), "w") as fh:
+                fh.write("{ broken")
+            self.assertIn("not valid JSON", run(SESSION, {"cwd": d}, d).stdout)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

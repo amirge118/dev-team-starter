@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: lite-mode-small-fix
+context:
+  scaffold_script: scaffold.sh
