@@ -1,6 +1,6 @@
 # Improvement plan: evidence first, one change at a time
 
-Status: P1–P4 and P8 applied on 2026-12-09 (plugin 1.2.0); measure their effect before starting P5–P7.
+Status: P1–P4 and P8 applied on 2026-12-09 (plugin 1.2.0); P9 and tracking T1, T4, T6–T8 applied the same day (plugin 1.3.0, insights v2). Next: measure after real use, then P5 and P7.
 
 ## Goal
 Improve the plugin from measured evidence, not impressions. The user's priorities, in order:
@@ -27,8 +27,12 @@ more parallel work today means more agents stopped on prompts.
 | M3 Prompts waiting > 10 min | 34 | down |
 | M4 Plugin-guard prompts that matched only heredoc/quoted text | about 10 / 41 | 0 |
 | M5 Harness-blocked `sleep` polling | 11 | 0 |
-| M6 Cost per plugin session with agents; lead vs agents share | $48.50 / 3; 49% / 51% | track per item |
-| M7 Review rounds per item; CHANGES REQUESTED rate | see findings C2, C5 | track, judge with quality data |
+| M6 Cost of plugin sessions; lead vs agents share | $158.81 / 6 sessions; 56% / 44% | down per merged item |
+| M7 Review rounds per item; CHANGES REQUESTED rate | see findings D8 | track, judge with quality data |
+| M8 Lead requests above 250k context | 301 / 746 (40%) | down |
+| M9 Lead call mix: orchestration share | 8%–63% per session | up |
+| M10 Agent cost per merged item (median) | $1.57 (21 items) | down, without more reverts |
+| M11 Security reviews with a named trigger; share on opus | 0 / 18; 18 / 18 | all named; opus only for high-risk |
 
 ## Applied 2026-12-09
 
@@ -39,6 +43,8 @@ more parallel work today means more agents stopped on prompts.
 | P3 | Her: agents may commit on feature branches (`approvals.agents_commit_feature_branches`, recorded in Her's `CLAUDE.md`; not committed in Her). gerson and ragy already pre-approved commit, push/PR and merge; agentsForStocks has no config | guard: commit allowed, push still asks | M1 |
 | P4 | Playbook: no `sleep` polling; remote branches deleted only at merge (`a5281a0`) | — | M5 |
 | P8 | security-reviewer: routed only on named trust-boundary triggers; `sonnet` by default, `opus` for auth/access/crypto/payments/baseline; diff-first reading; cheap re-reviews; eval `internal-change-skips-security` (`a7c569b`) | eval not run yet (billed) | security-reviewer runs and cost per plugin session; review verdict mix |
+
+| P9 | team-lead "Lead economy": delegate investigation and hands-on work, batch checks, small output, one session per round (from P6's analysis: `docs/findings/2026-12-09-cost-and-lead.md`) | — | M6, M8, M9 |
 
 Re-measure after a week of real use: `python3 -I tools/insights/insights.py ... --since 2026-12-10`, then compare with the baseline and record the result in `docs/findings/`.
 
@@ -51,17 +57,20 @@ Re-measure after a week of real use: `python3 -I tools/insights/insights.py ... 
 | P3 | Approval policy for routine Git operations that were always approved (delete merged feature branch, open PR, commit on feature branch) | A5 | `project-setup` questions + `approvals.*` in config | Policy choice, not a bug; the user decides per project | Count prompts per session after the change |
 | P4 | Playbook: no `sleep` polling; use `gh pr checks --watch` in a background command or a monitor | B2 | `skills/team-playbook` (agent rules) | Low | M5 goes to 0 |
 | P5 | Background agents avoid prompt-triggering steps (push, branch delete, temp cleanup) and hand them back to the lead | A6 | agents + playbook | Medium; changes the workflow | Agent prompts and waiting notices drop |
-| P6 | Investigate lead cost (49%) before changing anything: tokens per lead turn, cache reads, size of agent results read back | C1 | analysis only | None | A finding with numbers |
+| P6 | Done: lead cost analysis (`docs/findings/2026-12-09-cost-and-lead.md`), led to P9 | D2–D4 | analysis only | None | — |
 | P7 | Check whether security-review CHANGES REQUESTED found real issues (7 cases) | C2 | manual read | None | A finding: precision of the reviewer |
 
 ## Tracking improvements
 
 | ID | Improvement | Why |
 |---|---|---|
-| T1 | Find out why the ragy session has no `cost-state` record (written only at session end?) | 18 agent runs without cost |
+| T1 | Done: `cost-state` is a snapshot (missing or stale); the tool estimates the rest from tokens at fitted prices | — |
 | T2 | In the tool, flag plugin-guard prompts that match only inside heredoc/quoted text (re-run the guard's rules) | measures M4 automatically |
 | T3 | Join with GitHub data: PRs merged, reverted, CI failing after merge, review rounds per PR | quality outcomes are missing |
-| T4 | Record the plugin version per session (SessionStart hook output) | compare before/after a release |
+| T4 | Done: plugin version per session from the plugin's git history at the session start | — |
+| T6 | Done: lead efficiency per session (requests, context, call mix) | M8, M9 |
+| T7 | Done: work items (agent runs per issue/PR, merged, cost, hours to merge) | M10 |
+| T8 | Done: security routing compliance (trigger named, model) | M11 |
 | T5 | Only if T1–T4 leave gaps: a local event log via a plugin hook (e.g. permission requests) | native prompts are invisible today |
 
 ## Decisions needed from the user
