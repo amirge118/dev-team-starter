@@ -25,6 +25,7 @@ A generic AI software team for Claude Code. Each project tailors it through one 
 | Agent | `security-reviewer` | Read-only security review, only for PRs that cross a trust boundary (`sonnet`; the lead escalates to `opus` for auth, access-rule and baseline reviews; tools limited to Read/Grep/Glob/Bash) |
 | Agent | `devops-engineer` | Repo, CI/CD, environments, releases (`sonnet`) |
 | Hooks | `hooks/hooks.json` | Safety guard, secret scan on commit, config-drift report at session start |
+| Tools | `tools/insights/` | Reads the Claude Code transcripts of projects that use the plugin: approval prompts, blockers, time and cost per session and agent (see `docs/IMPROVEMENT_PLAN.md`) |
 | Evals | `evals/` | Seven routing and behavior cases for `claude plugin eval` |
 
 ## Per-project adaptation

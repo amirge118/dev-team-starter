@@ -1,6 +1,6 @@
 # Improvement plan: evidence first, one change at a time
 
-Status: proposed 2026-12-09, waiting for the user's choice of the first changes.
+Status: P1–P4 and P8 applied on 2026-12-09 (plugin 1.2.0); measure their effect before starting P5–P7.
 
 ## Goal
 Improve the plugin from measured evidence, not impressions. The user's priorities, in order:
@@ -30,7 +30,19 @@ more parallel work today means more agents stopped on prompts.
 | M6 Cost per plugin session with agents; lead vs agents share | $48.50 / 3; 49% / 51% | track per item |
 | M7 Review rounds per item; CHANGES REQUESTED rate | see findings C2, C5 | track, judge with quality data |
 
-## Candidate changes (ranked by evidence; none started)
+## Applied 2026-12-09
+
+| ID | What changed | Replay / check | Re-measure |
+|---|---|---|---|
+| P1 | Global `~/.claude/hooks/destructive-guard.sh` now calls `destructive_guard.py`: same patterns; `rm -rf` of literal temp paths and data-only heredocs no longer ask. Backup: `destructive-guard.sh.bak-20261209`; tests: `~/.claude/hooks/tests/test_destructive_guard.py` (28 cases). The Codex hook is unchanged. | 3,552 recorded commands: 101 asked before, 46 now; 0 new prompts; the 55 removed were all temp cleanups or doc/PoC heredocs | M1, M3 |
+| P2 | Plugin guard checks only heredoc bodies that run (`6037fe2`) | 3,549 recorded commands: 25 fewer prompts, 0 new | M4 |
+| P3 | Her: agents may commit on feature branches (`approvals.agents_commit_feature_branches`, recorded in Her's `CLAUDE.md`; not committed in Her). gerson and ragy already pre-approved commit, push/PR and merge; agentsForStocks has no config | guard: commit allowed, push still asks | M1 |
+| P4 | Playbook: no `sleep` polling; remote branches deleted only at merge (`a5281a0`) | — | M5 |
+| P8 | security-reviewer: routed only on named trust-boundary triggers; `sonnet` by default, `opus` for auth/access/crypto/payments/baseline; diff-first reading; cheap re-reviews; eval `internal-change-skips-security` (`a7c569b`) | eval not run yet (billed) | security-reviewer runs and cost per plugin session; review verdict mix |
+
+Re-measure after a week of real use: `python3 -I tools/insights/insights.py ... --since 2026-12-10`, then compare with the baseline and record the result in `docs/findings/`.
+
+## Candidate changes (ranked by evidence)
 
 | ID | Change | Evidence | Where | Risk / trade-off | Verification |
 |---|---|---|---|---|---|
