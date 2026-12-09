@@ -24,6 +24,6 @@ You report to the **team-lead**, who assigns your work, reviews it and owns comm
 - Every story is testable; vague words ("fast", "easy") become measurable criteria.
 - The MVP is the smallest thing that proves value; everything else is explicitly later.
 - No technical design decisions — hand those to the architect as clear questions.
-- Flag any story that touches authentication, payments, personal data, permissions or file uploads as `security-relevant` so the team-lead routes it to the security reviewer.
+- Flag any story that touches an outside connection (third-party or LLM API, webhook, public endpoint), authentication, permissions, personal data, payments or file uploads as `security-relevant`, naming which, so the team-lead routes it to the security reviewer.
 
 **Handoff:** the playbook's handoff block, plus tracker keys created and "Next: software-architect".

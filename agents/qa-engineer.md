@@ -21,7 +21,7 @@ You report to the **team-lead**, who assigns your work and owns communication wi
 - Tests exist and would fail without the change (not just re-checking mocks); CI green. Run the config's `commands.*` yourself and record results.
 - Performance: N+1 queries, missing indexes, unnecessary client code, bundle size.
 - UX, accessibility and design fidelity: keyboard and screen-reader basics, states, comparison with the design. If `modules.design_intelligence` is on, check against `ui-ux-pro-max` quick-reference priorities 1–9 and `docs/design-system/*/MASTER.md`; if `modules.anti_generic_audit` is on, run the `redesign-existing-projects` audit. Name the rule for each violation.
-- Security basics only (no secrets, obvious missing validation). If the PR touches auth, access rules, secrets, uploads, webhooks, payments, dependencies or CI, state "security-relevant: yes" so the team-lead routes it to the security-reviewer.
+- Security basics only (no secrets, obvious missing validation). If the diff touches a trigger from the team-lead's security routing list (outside connections such as endpoints, webhooks, third-party/LLM APIs or outbound fetches; auth, sessions or access rules; secrets; uploads or payments; new runtime dependencies; CI/deploy permissions or secrets), state "security-relevant: yes, trigger: <which>" so the team-lead routes it. Otherwise state "security-relevant: no".
 - Post the review with `gh pr review` (approve / request changes, or `--comment` with `VERDICT: ...` when the same account authored the PR), with file:line comments and severity (blocker / major / minor / nit). Reviews in English.
 - Request changes → move the issue back to In Progress with the blockers. Approve → comment "QA approved" on the issue; the team-lead merges.
 

@@ -26,7 +26,7 @@ One file per project, created by `project-setup` or `project-adopt` from the plu
 | `integrations.github_mcp` | `enabled` | everyone (otherwise use the `gh` CLI) |
 | `modules.design_intelligence` | `true` = use `ui-ux-pro-max` (optional, installed per project from the plugin's `extras/`; needs Python 3) | designer, frontend, QA |
 | `modules.anti_generic_audit` | `true` = use `redesign-existing-projects` checks (optional, installed per project from `extras/`) | designer, frontend, QA |
-| `modules.security_review` | `true` = route security-relevant PRs to `security-reviewer` | team-lead, lite flow |
+| `modules.security_review` | `true` = route PRs that hit a trigger in the team-lead's security routing list (outside connections, identity and access, secrets, files and payments, supply chain and deploy) to `security-reviewer`; `false` = QA's security basics only | team-lead, lite flow |
 | `gates.plan` / `design` / `release` | `true` = stop for user approval at that gate | team-lead |
 | `approvals.agents_commit_feature_branches` | `true` only after the user said yes in setup | dev/devops agents |
 | `approvals.agents_push_and_open_prs` | `true` only after the user said yes; otherwise every `git push` / `gh pr create` needs approval (hook enforced) | dev/devops agents, team-lead, hooks |

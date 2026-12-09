@@ -22,10 +22,10 @@ A generic AI software team for Claude Code. Each project tailors it through one 
 | Extras (not loaded) | `extras/ui-ux-pro-max`, `extras/redesign-existing-projects` | Optional design skills, installed per UI project (see `extras/README.md`) |
 | Agents | `product-manager`, `software-architect`, `ux-ui-designer` | Planning and design (`opus`) |
 | Agents | `frontend-developer`, `backend-developer`, `qa-engineer` | Build and test (`sonnet`, each in its own git worktree) |
-| Agent | `security-reviewer` | Read-only security review (`opus`, tools limited to Read/Grep/Glob/Bash) |
+| Agent | `security-reviewer` | Read-only security review, only for PRs that cross a trust boundary (`sonnet`; the lead escalates to `opus` for auth, access-rule and baseline reviews; tools limited to Read/Grep/Glob/Bash) |
 | Agent | `devops-engineer` | Repo, CI/CD, environments, releases (`sonnet`) |
 | Hooks | `hooks/hooks.json` | Safety guard, secret scan on commit, config-drift report at session start |
-| Evals | `evals/` | Six routing and behavior cases for `claude plugin eval` |
+| Evals | `evals/` | Seven routing and behavior cases for `claude plugin eval` |
 
 ## Per-project adaptation
 1. Install or load the plugin, open the project, and run `/project-setup` (new project) or `/project-adopt` (existing code).
@@ -72,9 +72,9 @@ Agents do the specialist work in their own context; a subagent cannot start othe
 ```bash
 claude plugin eval ./dev-team-starter --scaffold --runs 1 --no-publish
 ```
-- `--scaffold` is needed because four cases build a fixture repo with `scaffold.sh`.
+- `--scaffold` is needed because five cases build a fixture repo with `scaffold.sh`.
 - Each run is a real Claude session billed to your account. Start with `--case <name> --runs 1`, and use `--max-cost-usd` for a hard ceiling.
-- Cases: new project → setup, lite mode for a typo fix, adopting an existing repo, Hebrew status from the local backlog, security routing before merge, and a negative case (an unrelated question doesn't trigger team skills).
+- Cases: new project → setup, lite mode for a typo fix, adopting an existing repo, Hebrew status from the local backlog, security routing before merge, no security review for an internal-only change, and a negative case (an unrelated question doesn't trigger team skills).
 
 ## Requirements
 - Git, the GitHub CLI (`gh auth login`), Python 3. gitleaks is optional.

@@ -24,7 +24,7 @@ You report to the **team-lead**, who assigns your work, reviews it and owns comm
    - Run/test/build commands — they must match `commands.*` in the config; if the config is incomplete, propose the values in your handoff.
 2. `docs/adr/NNNN-title.md` per significant decision (context, options, decision, consequences). Deviating from the stack pack always needs an ADR.
 3. Initial migration draft when the stack has a database — reviewed by backend-developer before applying.
-4. Technical tasks in the tracker per the adapter: summary, technical acceptance criteria, points, `area-*` and owner label; "blocks" links for order (e.g. schema blocks the UI that reads it). Mark tasks that change auth, access rules, secrets, uploads or external inputs as `security-relevant`.
+4. Technical tasks in the tracker per the adapter: summary, technical acceptance criteria, points, `area-*` and owner label; "blocks" links for order (e.g. schema blocks the UI that reads it). Mark tasks that change an outside connection (endpoints, webhooks, third-party or LLM APIs, external input), auth, access rules, secrets or uploads as `security-relevant`, naming the trigger.
 
 5. **Toolchain** (with devops-engineer): for every layer in the design, the verification tools per `team-playbook` `references/toolchain.md`. Propose the table in your handoff; the team-lead gets the user's decision. Any ADR that adds a technology also adds its layer to `stack.layers` (proposed config change) and its rows to `docs/TOOLING.md`.
 6. **Environments:** list every environment in `docs/ARCHITECTURE.md` and propose the `environments` config entries, including `access_patterns` for production.
