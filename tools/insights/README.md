@@ -7,7 +7,9 @@ the Python standard library only.
 ```bash
 python3 -I tools/insights/insights.py \
   --project ~/Dev/Her --project ~/Dev/gerson --project ~/Dev/ragy --project ~/Dev/CursorP/agentsForStocks \
-  [--since 2026-12-09] [--out DIR]
+  [--since 2026-12-09] [--out DIR] \
+  [--started-since 2026-12-10] [--started-until 2026-12-09] [--lead-model sonnet] \
+  [--baseline docs/findings/2026-12-09-baseline-metrics.json]
 python3 -I -B tools/insights/test_insights.py   # tests on synthetic transcripts
 ```
 
@@ -21,6 +23,7 @@ aggregated numbers into `docs/findings/`.
 | `events.jsonl` | One row per friction event: hook ask/deny, rejection, built-in denial, harness block, agent waiting for permission, interrupt, question to the user |
 | `sessions.csv` | One row per session: cost, active/API time, approvals by source, agent runs |
 | `agents.csv` | One row per subagent run: type, model, tokens, estimated cost, verdict, item key |
+| `metrics.json` | The improvement plan's metrics (M1–M11) for the selected sessions; pass an earlier one as `--baseline` to get a now / baseline / change table in report section 0b |
 
 ## How numbers are derived
 - **Cost**: Claude Code's own `cost-state` record (API list-price equivalent; it includes subagents). It is a

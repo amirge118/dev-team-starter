@@ -713,7 +713,7 @@ def share(part, whole):
     return f"{part / whole:.0%}" if whole else "-"
 
 
-def build_report(sessions, agents, events, missing, rates, projects, since):
+def build_report(sessions, agents, events, missing, rates, projects, since, metrics=None, baseline=None, window=""):
     L = []
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     plugin = [s for s in sessions if s["uses_plugin"]]
@@ -749,6 +749,13 @@ def build_report(sessions, agents, events, missing, rates, projects, since):
          f"{len(merged)} / " + (f"${statistics.median(merged_known):.2f}" if merged_known else "n/a")],
     ]))
     L.append("")
+
+    if metrics is not None:
+        L.append("## 0b. Checkpoint metrics\n")
+        L.append((f"Sessions {window}. " if window else "") + "Definitions: `docs/IMPROVEMENT_PLAN.md` (M1-M11). "
+                 + ("Baseline: " + str((baseline or {}).get("label", "given file")) + "." if baseline else "No baseline given.") + "\n")
+        L.append(metrics_table(metrics, baseline))
+        L.append("")
 
     # 1. overview per project
     L.append("## 1. Overview per project\n")
@@ -915,6 +922,88 @@ def build_report(sessions, agents, events, missing, rates, projects, since):
     return "\n".join(L) + "\n"
 
 
+# Preferred direction per checkpoint metric ("down" = lower is better). Context-only metrics have none.
+METRIC_DIRECTION = {
+    "M1_prompts_per_session": "down", "M1_plugin_guard_prompts_per_session": "down",
+    "M1_global_guard_prompts_per_session": "down", "M3_prompts_over_10min_per_session": "down",
+    "M5_harness_blocks_per_session": "down", "agents_waiting_permission_per_session": "down",
+    "interrupts_per_session": "down", "M6_cost_per_session": "down", "M6_lead_share": "down",
+    "M7_review_runs_per_merged_item": "down", "M8_lead_requests_over_250k_share": "down",
+    "M8_lead_context_median": "down", "M8_lead_requests_per_session": "down", "M9_lead_orchestrate_share": "up",
+    "M10_agent_cost_per_merged_item_median": "down", "M10_all_in_cost_per_merged_item": "down",
+    "M11_security_trigger_named_share": "up", "M11_security_opus_share": "down",
+    "M11_security_runs_per_merged_item": "down",
+}
+
+
+def checkpoint_metrics(sessions, agents, events):
+    """The improvement plan's metrics (M1-M11) over the sessions that used the plugin."""
+    ps = [s for s in sessions if s["uses_plugin"]]
+    ids = {s["session"] for s in ps}
+    ids8 = {i[:8] for i in ids}
+    n = len(ps)
+    asks = [e for e in events if e["kind"] == "hook_ask" and e["session"] in ids]
+    ags = [a for a in agents if a["session"] in ids8]
+    merged = [i for i in item_rows(ps, ags) if i["merged"]]
+    team = [s for s in ps if s["agent_spawns"] and s["lead_cost_usd"] is not None and s["agents_cost_usd"] is not None]
+    lead, agc = sum(s["lead_cost_usd"] for s in team), sum(s["agents_cost_usd"] for s in team)
+    reqs, big = sum(s["requests_main"] for s in ps), sum(s["large_ctx_requests"] for s in ps)
+    calls = sum(s["calls_orchestrate"] + s["calls_investigate"] + s["calls_hands_on"] + s["calls_read"] + s["calls_other"] for s in ps)
+    costs = [s["cost_usd"] for s in ps if s["cost_usd"] is not None]
+    reviews = [a for a in ags if a["type"] in REVIEW_TYPES and a["verdict"]]
+    sec = [a for a in ags if a["type"] == "security-reviewer"]
+    known_item_costs = [i["agent_cost"] for i in merged if not i["cost_unknown"]]
+
+    def per(x):
+        return round(x / n, 2) if n else None
+
+    def ratio(a, b):
+        return round(a / b, 3) if b else None
+
+    return {
+        "plugin_sessions": n,
+        "sessions_with_agents": sum(1 for s in ps if s["agent_spawns"]),
+        "merged_items": len(merged),
+        "M1_prompts_per_session": per(len(asks)),
+        "M1_plugin_guard_prompts_per_session": per(sum(1 for e in asks if e["source"] == "plugin-guard")),
+        "M1_global_guard_prompts_per_session": per(sum(1 for e in asks if e["source"] == "global-destructive-guard")),
+        "M2_prompts_approved_share": ratio(sum(1 for e in asks if e["outcome"].startswith("ran")), len(asks)),
+        "M3_prompts_over_10min_per_session": per(sum(1 for e in asks if (e["wait_s"] or 0) > 600)),
+        "M5_harness_blocks_per_session": per(sum(s["harness_blocked"] for s in ps)),
+        "agents_waiting_permission_per_session": per(sum(s["agents_waiting_permission"] for s in ps)),
+        "interrupts_per_session": per(sum(s["interrupts"] for s in ps)),
+        "M6_cost_per_session": round(sum(costs) / len(costs), 2) if costs else None,
+        "M6_lead_share": ratio(lead, lead + agc),
+        "M7_review_runs_per_merged_item": round(sum(i["review_runs"] for i in merged) / len(merged), 2) if merged else None,
+        "M7_changes_requested_share": ratio(sum(1 for a in reviews if a["verdict"] == "CHANGES REQUESTED"), len(reviews)),
+        "M8_lead_requests_over_250k_share": ratio(big, reqs),
+        "M8_lead_context_median": int(statistics.median([s["ctx_median"] for s in ps])) if ps else None,
+        "M8_lead_requests_per_session": per(reqs),
+        "M9_lead_orchestrate_share": ratio(sum(s["calls_orchestrate"] for s in ps), calls),
+        "M10_agent_cost_per_merged_item_median": round(statistics.median(known_item_costs), 2) if known_item_costs else None,
+        "M10_all_in_cost_per_merged_item": round(sum(costs) / len(merged), 2) if merged and costs else None,
+        "M11_security_runs": len(sec),
+        "M11_security_trigger_named_share": ratio(sum(a["trigger_named"] for a in sec), len(sec)),
+        "M11_security_opus_share": ratio(sum(1 for a in sec if "opus" in str(a["model"])), len(sec)),
+        "M11_security_runs_per_merged_item": ratio(len(sec), len(merged)),
+        "lead_models": dict(Counter(s["lead_model"] for s in ps)),
+    }
+
+
+def metrics_table(metrics, baseline=None):
+    base = (baseline or {}).get("metrics", {})
+    rows = []
+    for k, v in metrics.items():
+        b = base.get(k)
+        change = "-"
+        if isinstance(v, (int, float)) and isinstance(b, (int, float)) and not isinstance(v, bool) and b:
+            change = f"{(v - b) / b:+.0%}"
+        show = json.dumps(v) if isinstance(v, dict) else ("n/a" if v is None else v)
+        shown_b = json.dumps(b) if isinstance(b, dict) else ("n/a" if b is None else b) if baseline else "-"
+        rows.append([k, show, shown_b, change, METRIC_DIRECTION.get(k, "")])
+    return table(["metric", "now", "baseline", "change", "better if"], rows)
+
+
 def item_rows(sessions, agents):
     """Agent runs grouped per work item, with merge status and cost."""
     items = {}
@@ -976,14 +1065,39 @@ def main(argv=None):
     ap.add_argument("--projects-root", default=os.path.expanduser("~/.claude/projects"))
     ap.add_argument("--since", help="YYYY-MM-DD: only sessions active on or after this date")
     ap.add_argument("--out", help="output dir (default ~/.dev-team-insights/<timestamp>)")
+    ap.add_argument("--started-since", help="YYYY-MM-DD: keep only sessions that started on or after this date")
+    ap.add_argument("--started-until", help="YYYY-MM-DD: keep only sessions that started before this date")
+    ap.add_argument("--baseline", help="metrics.json of an earlier run, to compare the checkpoint metrics with")
+    ap.add_argument("--lead-model", help="keep only sessions whose lead (main) model contains this text, e.g. sonnet or opus")
     ap.add_argument("--plugin-repo", default=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
                     help="plugin git repo, to show the plugin version each session started with (default: this repo)")
     args = ap.parse_args(argv)
     since = datetime.strptime(args.since, "%Y-%m-%d").replace(tzinfo=timezone.utc) if args.since else None
     out = args.out or os.path.expanduser("~/.dev-team-insights/" + datetime.now().strftime("%Y%m%d-%H%M%S"))
     sessions, agents, events, missing, rates = collect(args.project, args.projects_root, since, args.plugin_repo)
-    report = build_report(sessions, agents, events, missing, rates, args.project, since)
+    lo = datetime.strptime(args.started_since, "%Y-%m-%d").replace(tzinfo=timezone.utc) if args.started_since else None
+    hi = datetime.strptime(args.started_until, "%Y-%m-%d").replace(tzinfo=timezone.utc) if args.started_until else None
+    window = " ".join(x for x in (f"started on or after {args.started_since}" if lo else "",
+                                  f"started before {args.started_until}" if hi else "",
+                                  f"with a {args.lead_model} lead" if args.lead_model else "") if x)
+    if lo or hi or args.lead_model:
+        keep = {s["session"] for s in sessions
+                if (st := parse_ts(s["start"])) and (not lo or st >= lo) and (not hi or st < hi)
+                and (not args.lead_model or args.lead_model in s["lead_model"])}
+        sessions = [s for s in sessions if s["session"] in keep]
+        agents = [a for a in agents if a["session"] in {k[:8] for k in keep}]
+        events = [e for e in events if e["session"] in keep]
+    baseline = None
+    if args.baseline:
+        with open(args.baseline, encoding="utf-8") as fh:
+            baseline = json.load(fh)
+    metrics = checkpoint_metrics(sessions, agents, events)
+    report = build_report(sessions, agents, events, missing, rates, args.project, since, metrics, baseline, window)
     write_outputs(out, sessions, agents, events, report)
+    with open(os.path.join(out, "metrics.json"), "w", encoding="utf-8") as fh:
+        json.dump({"generated": datetime.now(timezone.utc).isoformat(timespec="seconds"), "window": window or "all sessions",
+                   "projects": [os.path.basename(os.path.abspath(os.path.expanduser(p))) for p in args.project],
+                   "metrics": metrics}, fh, indent=2)
     print(f"{len(sessions)} sessions, {len(agents)} agent runs, {len(events)} events -> {out}")
     if missing:
         print("no transcripts for: " + ", ".join(missing), file=sys.stderr)

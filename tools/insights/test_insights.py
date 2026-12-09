@@ -225,7 +225,7 @@ class CollectTests(Fixture):
         out = os.path.join(self.tmp.name, "out")
         insights.main(["--project", PROJECT, "--projects-root", self.root, "--out", out, "--plugin-repo", self.tmp.name])
         names = sorted(os.listdir(out))
-        self.assertEqual(names, ["agents.csv", "events.jsonl", "report.md", "sessions.csv"])
+        self.assertEqual(names, ["agents.csv", "events.jsonl", "metrics.json", "report.md", "sessions.csv"])
         texts = {}
         for n in names:
             with open(os.path.join(out, n), encoding="utf-8") as fh:
@@ -270,6 +270,41 @@ class CollectTests(Fixture):
         self.assertEqual(s5["cost_source"], "cost-state+estimate")
         self.assertAlmostEqual(s5["cost_usd"], 4.48, places=2)  # 2.24 recorded + 2240 more weighted units x $1e-3
         self.assertEqual(self.s1["cost_source"], "cost-state")  # tokens match: not stale
+
+    def test_checkpoint_metrics(self):
+        m = insights.checkpoint_metrics(self.sessions, self.agents, self.events)
+        self.assertEqual((m["plugin_sessions"], m["merged_items"]), (1, 1))
+        self.assertEqual(m["M1_prompts_per_session"], 2.0)          # one global-guard, one plugin-guard ask
+        self.assertEqual(m["M2_prompts_approved_share"], 0.5)       # the PR prompt was rejected
+        self.assertEqual(m["M7_review_runs_per_merged_item"], 2.0)
+        self.assertEqual(m["M7_changes_requested_share"], 0.5)
+        self.assertEqual(m["M9_lead_orchestrate_share"], round(7 / 9, 3))
+        self.assertEqual((m["M11_security_trigger_named_share"], m["M11_security_opus_share"]), (1.0, 0.0))
+        self.assertEqual(m["lead_models"], {"claude-opus-5-5": 1})
+
+    def test_cli_filters_by_start_and_compares_with_baseline(self):
+        out = os.path.join(self.tmp.name, "cp")
+        base = os.path.join(self.tmp.name, "base.json")
+        with open(base, "w") as fh:
+            json.dump({"metrics": {"M1_prompts_per_session": 4.0}}, fh)
+        insights.main(["--project", PROJECT, "--projects-root", self.root, "--out", out, "--plugin-repo", self.tmp.name,
+                       "--started-since", "2026-12-01", "--baseline", base])
+        with open(os.path.join(out, "metrics.json")) as fh:
+            self.assertEqual(json.load(fh)["metrics"]["M1_prompts_per_session"], 2.0)
+        with open(os.path.join(out, "report.md")) as fh:
+            report = fh.read()
+        self.assertIn("## 0b. Checkpoint metrics", report)
+        self.assertIn("| M1_prompts_per_session | 2.0 | 4.0 | -50% | down |", report)
+        sonnet = os.path.join(self.tmp.name, "cp3")
+        insights.main(["--project", PROJECT, "--projects-root", self.root, "--out", sonnet, "--plugin-repo", self.tmp.name,
+                       "--lead-model", "sonnet"])  # the fixture's lead runs on opus
+        with open(os.path.join(sonnet, "metrics.json")) as fh:
+            self.assertEqual(json.load(fh)["metrics"]["plugin_sessions"], 0)
+        empty = os.path.join(self.tmp.name, "cp2")
+        insights.main(["--project", PROJECT, "--projects-root", self.root, "--out", empty, "--plugin-repo", self.tmp.name,
+                       "--started-since", "2026-12-02"])  # every fixture session started on 2026-12-01
+        with open(os.path.join(empty, "metrics.json")) as fh:
+            self.assertEqual(json.load(fh)["metrics"]["plugin_sessions"], 0)
 
     def test_plugin_version_at_session_start(self):
         from datetime import datetime, timezone
