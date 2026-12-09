@@ -17,7 +17,8 @@ Stage files by explicit path (`git add <files>`), never `git add -A`, because ot
 - Create: `gh pr create --base <integration> --title "..." --body-file .pr-body.md`.
 - Review: `gh pr review <n> --approve | --request-changes | --comment --body "..."`.
 - Merge (team-lead only): `gh pr merge <n> --squash --delete-branch` once CI is green, QA approved, and the security reviewer approved if routed.
-- CI: `gh pr checks <n> --watch`; logs: `gh run view <run-id> --log-failed`.
+- CI: `gh pr checks <n> --watch`, run as a background command; never `sleep`-poll. Logs: `gh run view <run-id> --log-failed`.
+- Remote branches are deleted by `--delete-branch` at merge, not with `git push --delete`. Stale branches are listed and removed in one batch the user approves once.
 
 ## Same-account reviews
 Agents usually run under the user's GitHub account, and GitHub does not let an author approve their own PR. In that case reviewers post `gh pr review --comment` with a first line of `VERDICT: APPROVED` or `VERDICT: CHANGES REQUESTED`, and the team-lead merges based on that. The other option is for the user to add a second machine account.

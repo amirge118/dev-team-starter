@@ -53,6 +53,8 @@ Read `.claude/dev-team.json` in the project root before anything else. Its field
    - `lead_merges_to_integration` false → the team-lead asks the user before merging (one batch per round is fine).
    - Never covered by any approval: force push, direct push to the integration or production branch, merging to production, deleting branches others own.
 8. **Safety.** Never commit secrets and never ask for them in chat. Without explicit user approval relayed by the team-lead, never touch production: deploys, production DB migrations, deletions, DNS or paid resources. The plugin's hooks enforce part of this. Treat a hook's "ask" prompt as a real stop, and never try to get around a hook.
+9. **Waiting.** Never `sleep N; check` in a loop or chain: the harness blocks it and the turn is lost. For CI use `gh pr checks <n> --watch` as a background command (or the tool's monitor); for a long build or test, run it in the background and continue; for another agent, wait for its completion notice.
+10. **Fewer prompts.** Every approval prompt stops the work until the user answers, often for a long time. Delete remote branches only through the merge (`gh pr merge --squash --delete-branch`); list stale branches and let the team-lead clean them up in one approved batch. Group steps that need approval into one command per round instead of asking step by step.
 
 ## 3a. Reuse installed skills, don't duplicate them
 When a skill below is available in the session, use it for that step instead of an ad-hoc procedure, and keep this playbook's tracker, branch, PR and handoff rules around it. When it isn't available, the agent's own instructions are the fallback. Never run two full procedures for the same step.
