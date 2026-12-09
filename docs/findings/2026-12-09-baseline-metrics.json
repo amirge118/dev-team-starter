@@ -1,0 +1,42 @@
+{
+  "label": "2026-12-09 baseline: plugin sessions started before 2026-12-09 (plugin 1.1.0, before the guard, playbook, security-routing and lead-economy changes)",
+  "generated": "2026-12-09T10:38:13+00:00",
+  "window": "started before 2026-12-09",
+  "projects": [
+    "Her",
+    "gerson",
+    "ragy",
+    "agentsForStocks"
+  ],
+  "metrics": {
+    "plugin_sessions": 6,
+    "sessions_with_agents": 4,
+    "merged_items": 23,
+    "M1_prompts_per_session": 16.83,
+    "M1_plugin_guard_prompts_per_session": 7.67,
+    "M1_global_guard_prompts_per_session": 9.17,
+    "M2_prompts_approved_share": 1.0,
+    "M3_prompts_over_10min_per_session": 4.17,
+    "M5_harness_blocks_per_session": 1.33,
+    "agents_waiting_permission_per_session": 1.5,
+    "interrupts_per_session": 0.33,
+    "M6_cost_per_session": 27.54,
+    "M6_lead_share": 0.586,
+    "M7_review_runs_per_merged_item": 1.52,
+    "M7_changes_requested_share": 0.32,
+    "M8_lead_requests_over_250k_share": 0.429,
+    "M8_lead_context_median": 171774,
+    "M8_lead_requests_per_session": 129.83,
+    "M9_lead_orchestrate_share": 0.332,
+    "M10_agent_cost_per_merged_item_median": 1.61,
+    "M10_all_in_cost_per_merged_item": 7.18,
+    "M11_security_runs": 18,
+    "M11_security_trigger_named_share": 0.0,
+    "M11_security_opus_share": 1.0,
+    "M11_security_runs_per_merged_item": 0.783,
+    "lead_models": {
+      "claude-opus-5-5": 5,
+      "claude-sonnet-5-5": 1
+    }
+  }
+}

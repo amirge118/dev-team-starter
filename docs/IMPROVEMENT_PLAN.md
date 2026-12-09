@@ -1,6 +1,6 @@
 # Improvement plan: evidence first, one change at a time
 
-Status: P1–P4 and P8 applied on 2026-12-09 (plugin 1.2.0); P9 and tracking T1, T4, T6–T8 applied the same day (plugin 1.3.0, insights v2). Next: measure after real use, then P5 and P7.
+Status: P1–P4 and P8 applied on 2026-12-09 (plugin 1.2.0); P9 and tracking T1, T4, T6–T8 applied the same day (plugin 1.3.0, insights v2). Next: the checkpoint on 2026-12-12, see `docs/CHECKPOINT_2026-12-12.md` (baseline: `docs/findings/2026-12-09-baseline-metrics.json`); then P5 and P7 as it decides.
 
 ## Goal
 Improve the plugin from measured evidence, not impressions. The user's priorities, in order:
