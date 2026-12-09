@@ -164,15 +164,41 @@ def added_lines(diff: str) -> tuple[str, list[str]]:
 
 
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?\n[ \t]*\2[ \t]*(?=\n|$)", re.S)
-HEREDOC_RUNS_IT = re.compile(r"\b(?:bash|sh|zsh|dash|ssh|sudo|limactl|exec|eval)\b")
+# A heredoc fed to one of these is executed as commands or SQL: always check its body.
+HEREDOC_RUNS_IT = re.compile(
+    r"\b(?:bash|sh|zsh|dash|ksh|fish|pwsh|ssh|sudo|limactl|exec|eval|source"
+    r"|psql|mysql|mariadb|sqlite3|mongosh|redis-cli|clickhouse(?:-client)?)\b"
+)
+# A heredoc fed to an interpreter is checked only when the script can start processes;
+# a script that edits text (docs, config) is data, however its strings read.
+HEREDOC_INTERPRETER = re.compile(r"\b(?:python[\d.]*|node|deno|bun|ruby|perl|php|osascript)\b")
+SPAWNS_PROCESS = re.compile(
+    r"\b(?:subprocess|os\.system|os\.popen|os\.exec\w*|os\.spawn\w*|pty\.spawn|child_process"
+    r"|exec(?:Sync|File|FileSync)?|spawn(?:Sync)?|Popen|popen|system|Deno\.Command|Bun\.spawn\w*)\s*[.(]"
+)
+WRITES_FILE = re.compile(r"(?:>>?|\btee\s+(?:-a\s+)?)\s*['\"]?([^\s'\";&|<>]+)")
 
 
 def without_inert_heredocs(command: str) -> str:
-    """Drop heredoc bodies that are data (e.g. written to a file), keep ones fed to a shell."""
+    """Drop heredoc bodies that are data, keep the ones that run.
+
+    Data: written to a file that the command does not run later, a PR/commit body,
+    or a script for an interpreter that does not start processes.
+    Runs: fed to a shell, ssh, sudo or a database client; an interpreter script that
+    starts processes; or a file written here and executed later in the same command.
+    """
     def repl(m: re.Match) -> str:
         line_start = command.rfind("\n", 0, m.start()) + 1
-        if HEREDOC_RUNS_IT.search(command[line_start:m.start()]):
+        head = command[line_start:m.start()]
+        if HEREDOC_RUNS_IT.search(head):
             return m.group(0)
+        if HEREDOC_INTERPRETER.search(head) and SPAWNS_PROCESS.search(m.group(0)):
+            return m.group(0)
+        target = WRITES_FILE.search(head)
+        if target:
+            name = os.path.basename(target.group(1))
+            if name and re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", command[m.end():]):
+                return m.group(0)  # the written file is used later (run, sourced, copied and run): check it
         return "<<HEREDOC"
     return HEREDOC.sub(repl, command)
 
@@ -216,20 +242,23 @@ def check_bash(command: str, cfg: dict, cwd: str):
     secret = commit_secret_check(command, cwd)
     if secret:
         return "deny", secret
+    # Rules apply to what runs: heredoc bodies that are only data (docs, PR bodies,
+    # text-editing scripts) are dropped, so text that mentions a command doesn't ask.
+    runs = without_inert_heredocs(command)
     for pat, why in bash_rules(cfg):
-        if pat.search(command):
+        if pat.search(runs):
             return "ask", f"{why}. Needs explicit user approval (team-playbook safety rule)."
     if cfg and get(cfg, "approvals", "agents_commit_feature_branches") is not True:
         if is_commit(command):
             return "ask", "committing is not pre-approved for this project (approvals.agents_commit_feature_branches). Needs the user's yes."
     if get(cfg, "approvals", "agents_push_and_open_prs") is not True:
-        if PUSH_OR_PR.search(command):
+        if PUSH_OR_PR.search(runs):
             return "ask", "pushing or opening a PR is not pre-approved for this project (approvals.agents_push_and_open_prs). Needs the user's yes."
     if get(cfg, "approvals", "lead_merges_to_integration") is not True:
-        if MERGE.search(command):
+        if MERGE.search(runs):
             return "ask", "merging is not pre-approved for this project (approvals.lead_merges_to_integration). Needs the user's yes."
-    if DB_CLIENT.search(command):
-        if DESTRUCTIVE_SQL.search(command):
+    if DB_CLIENT.search(runs):
+        if DESTRUCTIVE_SQL.search(runs):
             return "ask", "destructive SQL through a database client. Needs explicit user approval."
     return None
 

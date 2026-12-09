@@ -111,6 +111,31 @@ class GuardTests(unittest.TestCase):
             with self.subTest(cmd=cmd):
                 self.assertIsNone(self.bash(cmd))
 
+    # --- heredoc bodies: text is not a command, but code that runs still is
+    def test_heredoc_text_is_not_a_command(self):
+        # Seen in real sessions: scripts that edit docs, PR bodies and files that only mention risky commands.
+        for cmd in [
+            "python3 - <<'EOF'\np='docs/STATUS.md'; s=open(p).read()\ns=s.replace('x', 'never git push --force or git push origin prod; make deploy')\nopen(p,'w').write(s)\nEOF",
+            "python3 -I -B - <<'PYEOF'\nprint('run git push origin prod now')\nPYEOF",
+            "gh pr create --base develop --title x --body-file - <<'EOF'\nRollback: git push --force origin prod; terraform destroy\nEOF",
+            "cat > docs/runbook.md <<'EOF'\nterraform destroy\nsupabase db push\nEOF",
+        ]:
+            with self.subTest(cmd=cmd[:40]):
+                self.assertIsNone(self.bash(cmd))
+
+    def test_heredoc_that_runs_is_still_checked(self):
+        for cmd in [
+            "bash <<'EOF'\ngit push --force origin feat/x\nEOF",
+            "ssh host <<EOF\nterraform destroy\nEOF",
+            "psql $DB <<'EOF'\nDROP TABLE users;\nEOF",
+            "python3 - <<'EOF'\nimport subprocess\nsubprocess.run('git push --force origin feat/x', shell=True)\nEOF",
+            "node - <<'EOF'\nrequire('child_process').execSync('git push --force origin feat/x')\nEOF",
+            "cat > deploy.sh <<'EOF'\ngit push --force origin feat/x\nEOF\nbash deploy.sh",
+            "cat > go.py <<'EOF'\nprint('terraform destroy')\nEOF\npython3 go.py && terraform destroy",
+        ]:
+            with self.subTest(cmd=cmd[:40]):
+                self.assertEqual(self.bash(cmd), "ask")
+
     # --- commit secret scan
     def test_commit_with_secret_is_denied_and_clean_commit_allowed(self):
         cfg_path = os.path.join(self.project, "config.ts")
