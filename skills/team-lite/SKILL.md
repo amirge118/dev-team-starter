@@ -25,3 +25,5 @@ If any is false — or becomes false while working — stop, tell the user in on
 5. **Report.** Two or three lines to the user in `language.user`: what changed, PR link, checks run. Append a one-line entry to the handoff log in `docs/STATUS.md` if it exists.
 
 Never skip: the tracker item, the PR, QA review, green CI. Lite removes planning, not verification.
+
+The team-lead's "Lead economy" rules apply here too: delegate the change instead of making it in the main session, batch checks into few commands, and keep their output small.
