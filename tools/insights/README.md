@@ -17,14 +17,21 @@ aggregated numbers into `docs/findings/`.
 
 | File | Content |
 |---|---|
-| `report.md` | Read this first: overview, approval prompts by source/reason/category, blockers, agents, review rounds, sessions, data gaps |
+| `report.md` | Read this first: summary, overview, approval prompts, blockers, lead efficiency, agents, security routing, work items, sessions (with plugin version), cost model, data gaps |
 | `events.jsonl` | One row per friction event: hook ask/deny, rejection, built-in denial, harness block, agent waiting for permission, interrupt, question to the user |
 | `sessions.csv` | One row per session: cost, active/API time, approvals by source, agent runs |
 | `agents.csv` | One row per subagent run: type, model, tokens, estimated cost, verdict, item key |
 
 ## How numbers are derived
-- **Cost**: Claude Code's own `cost-state` record (API list-price equivalent). It includes subagents.
-  Per-agent cost is an estimate that splits each model's session cost by token weights.
+- **Cost**: Claude Code's own `cost-state` record (API list-price equivalent; it includes subagents). It is a
+  snapshot: when the transcripts hold more tokens than it counted, or it is missing, the rest is estimated.
+  Lead and agent costs are their own tokens at prices fitted per model to the `cost-state` records
+  (section 9 of the report shows the fit error).
+- **Lead efficiency**: context per request (input + cache read + cache write), requests above 250k, and a
+  heuristic call mix (orchestrate / investigate / hands-on).
+- **Work items**: agent runs grouped by tracker key or PR number (a PR maps to the key in its title);
+  merged = a successful `gh pr merge` in the transcripts.
+- **Plugin version**: the plugin repo's commit at the session start (`--plugin-repo`, default this repo).
 - **Active time**: gaps over 5 minutes between records count as idle.
 - **Approval wait**: from the tool call to its result, for calls a hook asked about. Includes run time,
   so it is an upper bound on waiting.

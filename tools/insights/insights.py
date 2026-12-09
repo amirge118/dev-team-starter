@@ -24,6 +24,7 @@ import json
 import os
 import re
 import statistics
+import subprocess
 import sys
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
@@ -33,10 +34,27 @@ IDLE_CAP_S = 300          # a gap longer than this counts as idle, not work
 SLOW_RESULT_S = 20        # Edit/Write slower than this, with no hook ask: probable native prompt
 FAST_TOOLS = {"Edit", "Write", "NotebookEdit"}
 REVIEW_TYPES = {"qa-engineer", "security-reviewer"}
-# Relative token weights used only to split a model's session cost across the
-# main session and its agents. The absolute cost comes from Claude Code's own
-# cost-state record; these weights affect only the per-agent split (an estimate).
-WEIGHTS = {"input": 1.0, "cache_create": 1.25, "cache_read": 0.1, "output": 5.0}
+# Price structure per token type, relative to uncached input. Measured, not assumed:
+# a least-squares fit of the user's own cost-state records matched sonnet-5-5 exactly
+# with these ratios (2026-12-09). Each run fits one scale per model from the cost-state
+# records it reads and reports the fit error, so a price change shows up as error.
+RATIOS = {"input": 1.0, "output": 5.0, "cache_read": 0.05, "cache_create_5m": 1.25, "cache_create_1h": 2.0}
+LARGE_CONTEXT = 250_000   # a lead request above this re-reads a lot on every turn
+
+# Heuristic classes for the lead's tool calls (orchestration is the lead's job;
+# investigation and hands-on work are cheaper in an agent with a small context).
+ORCH_TOOLS = {"Agent", "Task", "SendMessage", "ListAgents", "AskUserQuestion", "Skill", "TaskStop", "ToolSearch", "Monitor"}
+HANDS_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit", "WebSearch", "WebFetch"}
+ORCH_BASH = re.compile(
+    r"^\s*(?:cd \S+\s*(?:&&|;)\s*)?(?:rtk proxy )?(?:gh (?:pr|issue|run|api)\b|git (?:status|log|fetch|pull|switch|checkout"
+    r"|branch|worktree|show --stat|diff --stat|merge|push|rev-parse)\b|ls\b)")
+EDIT_BASH = re.compile(r"sed -i|>\s*\S+\.(?:md|py|json|ts|tsx|js|yaml|yml|sh|toml)\b|open\([^)]*['\"]w['\"]|write_text|\.write\(")
+PR_CREATE = re.compile(r"\bgh\s+pr\s+create\b")
+PR_TITLE = re.compile(r"(?:--title|-t)\s+(?:\"([^\"]*)\"|'([^']*)')")
+PR_HEAD = re.compile(r"--head\s+(\S+)")
+PR_URL = re.compile(r"/pull/(\d+)")
+PR_MERGE = re.compile(r"\bgh\s+pr\s+merge\s+#?(\d+)")
+TRIGGER = re.compile(r"\btrigger\s*:", re.I)
 
 SECRET_PATTERNS = [
     (re.compile(r"\b(sk-|ghp_|gho_|ghs_|github_pat_|xox[abprs]-|glpat-)[A-Za-z0-9_\-]+"), r"\1***"),
@@ -220,6 +238,106 @@ def pct(values, q):
     return s[min(len(s) - 1, int(round(q * (len(s) - 1))))]
 
 
+# ---------------------------------------------------------------- cost model
+
+def weighted(tok):
+    return sum(RATIOS[k] * (tok.get(k) or 0) for k in RATIOS)
+
+
+def usage_tokens(u):
+    """Token counts from a cost-state modelUsage entry, in RATIOS keys."""
+    return {"input": u.get("inputTokens") or 0, "output": u.get("outputTokens") or 0,
+            "cache_read": u.get("cacheReadInputTokens") or 0,
+            "cache_create_5m": u.get("cacheCreationEphemeral5mInputTokens", u.get("cacheCreationInputTokens")) or 0,
+            "cache_create_1h": u.get("cacheCreationEphemeral1hInputTokens") or 0}
+
+
+def fit_rates(cost_states):
+    """One price scale per model (USD per weighted token) fitted to the cost-state records."""
+    points = defaultdict(list)
+    for cs in cost_states:
+        for model, u in ((cs or {}).get("modelUsage") or {}).items():
+            z, y = weighted(usage_tokens(u)), u.get("costUSD") or 0.0
+            if z > 0 and y > 0:
+                points[model].append((z, y))
+    rates = {}
+    for model, pts in points.items():
+        k = sum(z * y for z, y in pts) / sum(z * z for z, _ in pts)
+        errs = sorted(abs(k * z - y) / y for z, y in pts if y >= 0.05) or [0.0]
+        rates[model] = {"per_unit": k, "n": len(pts), "max_err": errs[-1], "median_err": errs[len(errs) // 2]}
+    return rates
+
+
+def actor_cost(tokens_by_model, rates):
+    """Estimated USD for one actor from its own tokens; None when a model it used has no fitted price."""
+    total = 0.0
+    for model, tok in tokens_by_model.items():
+        z = weighted(tok)
+        if not z:
+            continue
+        if model not in rates:
+            return None
+        total += rates[model]["per_unit"] * z
+    return total
+
+
+def classify_call(name, inp):
+    if name in ORCH_TOOLS:
+        return "orchestrate"
+    if name in HANDS_TOOLS or str(name).startswith(("mcp__claude_ai_Google", "mcp__context7")):
+        return "hands-on"
+    if name == "Read":
+        return "read"
+    if name == "Bash":
+        cmd = str(inp.get("command") or "")
+        if EDIT_BASH.search(cmd):
+            return "hands-on"
+        return "orchestrate" if ORCH_BASH.search(cmd) else "investigate"
+    return "other"
+
+
+def canonical_item(keys, pr_keys):
+    """One item id per work item: a tracker key wins; a PR number maps to the key in its title."""
+    for k in keys:
+        if not k.startswith("#"):
+            return k
+    for k in keys:
+        if pr_keys.get(k):
+            return pr_keys[k][0]
+    return keys[0] if keys else ""
+
+
+def plugin_history(repo):
+    """[(commit time, version, short sha)] of the plugin repo, oldest first; [] when git is unavailable."""
+    try:
+        out = subprocess.run(["git", "-C", repo, "log", "--format=%h %cI"], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    hist = []
+    for line in out.stdout.splitlines():
+        sha, _, when = line.partition(" ")
+        try:
+            raw = subprocess.run(["git", "-C", repo, "show", f"{sha}:.claude-plugin/plugin.json"],
+                                 capture_output=True, text=True, timeout=20).stdout
+            version = json.loads(raw).get("version", "?")
+        except (OSError, subprocess.SubprocessError, ValueError):
+            version = "?"
+        ts = parse_ts(when)
+        if ts:
+            hist.append((ts, version, sha))
+    return sorted(hist)
+
+
+def version_at(history, ts):
+    if not history or not ts:
+        return "unknown"
+    found = None
+    for when, version, sha in history:
+        if when <= ts:
+            found = f"{version} ({sha})"
+    return found or "before git history"
+
+
 # ---------------------------------------------------------------- per file
 
 def analyze_file(path, project, session_id, actor, agent_id=""):
@@ -234,6 +352,9 @@ def analyze_file(path, project, session_id, actor, agent_id=""):
     modes = Counter()
     cost = None
     last_text = ""
+    contexts = []                 # tokens in context per model request (input + cache read + cache write)
+    call_classes = Counter()
+    result_text = {}              # tool_use_id -> first 600 chars, only for gh pr create/merge
 
     for rec in iter_records(path):
         ts = parse_ts(rec.get("timestamp"))
@@ -254,10 +375,15 @@ def analyze_file(path, project, session_id, actor, agent_id=""):
             if usage and mid not in seen_msg:
                 seen_msg.add(mid)
                 c = tokens[msg.get("model") or "?"]
+                cw = usage.get("cache_creation_input_tokens") or 0
+                split = usage.get("cache_creation") if isinstance(usage.get("cache_creation"), dict) else {}
+                w1h = split.get("ephemeral_1h_input_tokens") or 0
                 c["input"] += usage.get("input_tokens") or 0
                 c["output"] += usage.get("output_tokens") or 0
                 c["cache_read"] += usage.get("cache_read_input_tokens") or 0
-                c["cache_create"] += usage.get("cache_creation_input_tokens") or 0
+                c["cache_create_1h"] += w1h
+                c["cache_create_5m"] += max(cw - w1h, 0)
+                contexts.append((usage.get("input_tokens") or 0) + (usage.get("cache_read_input_tokens") or 0) + cw)
             for item in msg.get("content") or []:
                 if not isinstance(item, dict):
                     continue
@@ -267,9 +393,11 @@ def analyze_file(path, project, session_id, actor, agent_id=""):
                     continue
                 name, inp = item.get("name"), item.get("input") or {}
                 uses[item.get("id")] = (name, inp, ts)
+                call_classes[classify_call(name, inp)] += 1
                 if name in ("Agent", "Task"):
                     spawns.append({"tool_use_id": item.get("id"), "type": inp.get("subagent_type") or "general-purpose",
                                    "description": inp.get("description") or "", "ts": ts,
+                                   "model_requested": inp.get("model") or "",
                                    "keys": issue_keys(inp.get("description"), str(inp.get("prompt") or "")[:600])})
                 elif name == "Skill":
                     skills.append(str(inp.get("skill") or ""))
@@ -286,8 +414,12 @@ def analyze_file(path, project, session_id, actor, agent_id=""):
                 if item.get("type") == "text" and "[Request interrupted by user" in (item.get("text") or ""):
                     interrupts.append(ts)
                 if item.get("type") == "tool_result":
-                    cls = classify_result(content_text(item.get("content")), bool(item.get("is_error")))
+                    text = content_text(item.get("content"))
+                    cls = classify_result(text, bool(item.get("is_error")))
                     results[item.get("tool_use_id")] = (ts, cls)
+                    use = uses.get(item.get("tool_use_id"))
+                    if use and use[0] == "Bash" and re.search(r"\bgh\s+pr\s+(?:create|merge)\b", str(use[1].get("command") or "")):
+                        result_text[item.get("tool_use_id")] = text[:600]
                     if cls != "ok":
                         tool_errors += 1
 
@@ -363,23 +495,39 @@ def analyze_file(path, project, session_id, actor, agent_id=""):
         events.append({**base, "ts": its.isoformat() if its else "", "kind": "interrupt", "source": "user",
                        "reason_code": "", "tool": "", "category": "", "command": "", "outcome": "", "wait_s": None})
 
+    # ---- pull requests opened (number -> item keys from title/branch) and merged (number -> time)
+    prs_created, prs_merged = {}, {}
+    for tid, text in result_text.items():
+        name, inp, uts = uses.get(tid, ("?", {}, None))
+        cmd = str(inp.get("command") or "")
+        if results.get(tid, (None, ""))[1] != "ok":
+            continue
+        if PR_CREATE.search(cmd):
+            m = PR_URL.search(text)
+            if m:
+                t = PR_TITLE.search(cmd)
+                h = PR_HEAD.search(cmd)
+                keys = [k for k in issue_keys((t.group(1) or t.group(2)) if t else "", h.group(1) if h else "") if not k.startswith("#")]
+                prs_created[f"#{m.group(1)}"] = keys
+        m = PR_MERGE.search(cmd)
+        if m:
+            prs_merged[f"#{m.group(1)}"] = results[tid][0]
+
     return {
         "path": path, "project": project, "session": session_id, "actor": actor, "agent_id": agent_id,
         "first": first, "last": last, "active_s": active, "tokens": tokens, "events": events,
         "spawns": spawns, "skills": skills, "tool_calls": len(uses), "tool_errors": tool_errors,
         "api_errors": api_errors, "compactions": compactions, "modes": modes, "cost": cost,
         "verdict": (VERDICT.search(last_text).group(1).upper() if VERDICT.search(last_text or "") else ""),
+        "contexts": contexts, "call_classes": call_classes, "prs_created": prs_created, "prs_merged": prs_merged,
     }
-
-
-def units(counter):
-    return sum(counter[k] * w for k, w in WEIGHTS.items())
 
 
 # ---------------------------------------------------------------- collection
 
-def collect(projects, root, since=None):
-    sessions, agents, events, missing = [], [], [], []
+def collect(projects, root, since=None, plugin_repo=None):
+    """Returns (sessions, agents, events, missing, rates)."""
+    raw, missing = [], []
     for project in projects:
         pname = os.path.basename(os.path.abspath(os.path.expanduser(project)).rstrip("/"))
         dirs = find_transcript_dirs(root, project)
@@ -406,46 +554,84 @@ def collect(projects, root, since=None):
                     a = analyze_file(apath, pname, sid, short_type(meta.get("agentType")), aid)
                     a["meta"] = meta
                     subs.append(a)
-                sess, arows = summarize_session(main, subs)
-                sessions.append(sess)
-                agents += arows
-                events += main["events"]
-                for a in subs:
-                    events += a["events"]
-    return sessions, agents, events, missing
+                raw.append((main, subs))
+    # Prices are fitted from every session in the run before any cost is computed.
+    rates = fit_rates([m["cost"] for m, _ in raw if m["cost"]])
+    history = plugin_history(plugin_repo) if plugin_repo else []
+    sessions, agents, events = [], [], []
+    for main, subs in raw:
+        sess, arows = summarize_session(main, subs, rates, history)
+        sessions.append(sess)
+        agents += arows
+        events += main["events"]
+        for a in subs:
+            events += a["events"]
+    return sessions, agents, events, missing, rates
 
 
-def summarize_session(main, subs):
+def summarize_session(main, subs, rates, history=()):
     cost = main["cost"] or {}
     model_cost = {m: (u or {}).get("costUSD") or 0.0 for m, u in (cost.get("modelUsage") or {}).items()}
-    model_units = Counter()
+    prs_created, prs_merged = {}, {}
     for actor in [main] + subs:
-        for model, c in actor["tokens"].items():
-            model_units[model] += units(c)
-
+        prs_created.update(actor["prs_created"])
+        prs_merged.update(actor["prs_merged"])
     verdict_by_spawn = {a["meta"].get("toolUseId"): a["verdict"] for a in subs if a.get("meta")}
-    arows = []
+    spawn_by_id = {s["tool_use_id"]: s for s in main["spawns"]}
+
+    arows, agent_costs = [], []
     for a in subs:
         meta = a.get("meta") or {}
-        est = 0.0 if cost else None  # no cost-state in the session: unknown, not zero
+        est = actor_cost(a["tokens"], rates)
+        agent_costs.append(est)
         tok = Counter()
-        for model, c in a["tokens"].items():
+        for c in a["tokens"].values():
             tok.update(c)
-            if est is not None and model_units[model]:
-                est += model_cost.get(model, 0.0) * units(c) / model_units[model]
-        spawn = next((s for s in main["spawns"] if s["tool_use_id"] == meta.get("toolUseId")), None)
+        spawn = spawn_by_id.get(meta.get("toolUseId")) or {}
+        desc = meta.get("description") or spawn.get("description") or ""
+        keys = spawn.get("keys") or issue_keys(desc)
         arows.append({
             "project": a["project"], "session": a["session"][:8], "agent_id": a["agent_id"], "type": a["actor"],
-            "description": redact(meta.get("description") or (spawn or {}).get("description"), 80),
-            "model": meta.get("model") or ",".join(a["tokens"].keys()), "background": meta.get("requestShape") == "background",
+            "description": redact(desc, 80), "item": canonical_item(keys, prs_created), "issue_keys": " ".join(keys),
+            "model": meta.get("model") or ",".join(a["tokens"].keys()), "model_requested": spawn.get("model_requested", ""),
+            "trigger_named": bool(TRIGGER.search(desc)), "background": meta.get("requestShape") == "background",
             "worktree": bool(meta.get("worktreePath")), "start": a["first"].isoformat() if a["first"] else "",
             "active_min": round(a["active_s"] / 60, 1), "input": tok["input"], "output": tok["output"],
-            "cache_read": tok["cache_read"], "cache_create": tok["cache_create"],
+            "cache_read": tok["cache_read"], "cache_create": tok["cache_create_5m"] + tok["cache_create_1h"],
+            "first_context": a["contexts"][0] if a["contexts"] else 0,
             "est_cost_usd": round(est, 3) if est is not None else None,
             "tool_calls": a["tool_calls"], "tool_errors": a["tool_errors"],
             "hook_asks": sum(1 for e in a["events"] if e["kind"] == "hook_ask"), "verdict": a["verdict"],
-            "finished": meta.get("finished"), "issue_keys": " ".join((spawn or {}).get("keys") or []),
+            "finished": meta.get("finished"),
         })
+
+    lead_cost = actor_cost(main["tokens"], rates)
+    agents_cost = sum(c for c in agent_costs if c is not None) if all(c is not None for c in agent_costs) else None
+    # cost-state is a snapshot: when the transcripts hold more tokens than it counted, the session went on
+    # after it was written, so add an estimate for the rest.
+    unrecorded, unpriced = 0.0, False
+    if cost:
+        seen = defaultdict(Counter)
+        for actor in [main] + subs:
+            for model, tok in actor["tokens"].items():
+                seen[model].update(tok)
+        recorded = cost.get("modelUsage") or {}
+        for model, tok in seen.items():
+            extra = weighted(tok) - weighted(usage_tokens(recorded.get(model) or {}))
+            if extra > 0.02 * weighted(tok):
+                if model in rates:
+                    unrecorded += rates[model]["per_unit"] * extra
+                else:
+                    unpriced = True
+    if cost and (unrecorded or unpriced):
+        total = None if unpriced else (cost.get("totalCostUSD") or 0.0) + unrecorded
+        source = "n/a" if unpriced else "cost-state+estimate"
+    elif cost:
+        total, source = cost.get("totalCostUSD") or 0.0, "cost-state"
+    elif lead_cost is not None and agents_cost is not None:
+        total, source = lead_cost + agents_cost, "estimate"
+    else:
+        total, source = None, "n/a"
 
     all_events = main["events"] + [e for a in subs for e in a["events"]]
     kinds = Counter((e["kind"], e["source"]) for e in all_events)
@@ -454,17 +640,28 @@ def summarize_session(main, subs):
         str(s["type"]).startswith(PLUGIN + ":") for s in main["spawns"]) or kinds[("hook_ask", "plugin-guard")] > 0
     spawn_types = Counter(short_type(s["type"]) for s in main["spawns"])
     first, last = main["first"], main["last"]
+    ctx = main["contexts"]
+    calls = main["call_classes"]
     sess = {
         "project": main["project"], "session": main["session"], "start": first.isoformat() if first else "",
         "end": last.isoformat() if last else "", "uses_plugin": plugin_used,
+        "plugin_version": version_at(history, first),
         "plugin_skills": " ".join(sorted({s.split(":", 1)[-1] for s in main["skills"] if s.startswith(PLUGIN)})),
         "wall_h": round((last - first).total_seconds() / 3600, 1) if first and last else 0,
         "active_h_main": round(main["active_s"] / 3600, 2),
         "api_h": round((cost.get("totalAPIDuration") or 0) / 3.6e6, 2),
-        "cost_usd": round(cost.get("totalCostUSD") or 0.0, 2), "has_cost": bool(cost),
+        "cost_usd": round(total, 2) if total is not None else None, "cost_source": source, "has_cost": bool(cost),
+        "lead_cost_usd": round(lead_cost, 2) if lead_cost is not None else None,
+        "agents_cost_usd": round(agents_cost, 2) if agents_cost is not None else None,
         "cost_by_model": json.dumps({m: round(v, 2) for m, v in model_cost.items()}),
+        "requests_main": len(ctx), "ctx_first": ctx[0] if ctx else 0,
+        "ctx_median": int(statistics.median(ctx)) if ctx else 0, "ctx_max": max(ctx) if ctx else 0,
+        "tokens_reread_m": round(sum(ctx) / 1e6, 1), "large_ctx_requests": sum(1 for c in ctx if c > LARGE_CONTEXT),
+        "calls_orchestrate": calls["orchestrate"], "calls_investigate": calls["investigate"],
+        "calls_hands_on": calls["hands-on"], "calls_read": calls["read"], "calls_other": calls["other"],
         "agent_spawns": sum(spawn_types.values()), "spawns_by_type": json.dumps(dict(spawn_types)),
         "agents_unfinished": sum(1 for a in subs if (a.get("meta") or {}).get("finished") is False),
+        "prs_created": len(prs_created), "prs_merged": len(prs_merged),
         "asks_plugin": kinds[("hook_ask", "plugin-guard")], "asks_global_guard": kinds[("hook_ask", "global-destructive-guard")],
         "asks_other_hook": kinds[("hook_ask", "other-hook")],
         "hook_denies": sum(v for (k, _), v in kinds.items() if k == "hook_deny"),
@@ -479,7 +676,9 @@ def summarize_session(main, subs):
         "api_errors": main["api_errors"] + sum(a["api_errors"] for a in subs),
         "compactions": main["compactions"], "permission_modes": " ".join(sorted(main["modes"])),
         "review_spawns": sum(v for t, v in spawn_types.items() if t in REVIEW_TYPES),
-        "_spawns": [{**s, "verdict": verdict_by_spawn.get(s["tool_use_id"], "")} for s in main["spawns"]],
+        "_spawns": [{**s, "verdict": verdict_by_spawn.get(s["tool_use_id"], ""),
+                     "item": canonical_item(s["keys"], prs_created)} for s in main["spawns"]],
+        "_prs_merged": {canonical_item([n], prs_created): ts for n, ts in prs_merged.items()},
     }
     return sess, arows
 
@@ -493,18 +692,62 @@ def table(headers, rows):
     return "\n".join(out)
 
 
-def build_report(sessions, agents, events, missing, projects, since):
+def money(v, source=""):
+    if v is None:
+        return "n/a"
+    return ("~" if source and source != "cost-state" else "") + f"${v:.2f}"
+
+
+def total_of(values, n_total=None):
+    """'$x.xx', '$x.xx (k n/a)' when some are unknown, 'n/a' when all are."""
+    known = [v for v in values if v is not None]
+    n_total = len(values) if n_total is None else n_total
+    if not known:
+        return "n/a"
+    missing = n_total - len(known)
+    return f"${sum(known):.2f}" + (f" ({missing} n/a)" if missing else "")
+
+
+def share(part, whole):
+    return f"{part / whole:.0%}" if whole else "-"
+
+
+def build_report(sessions, agents, events, missing, rates, projects, since):
     L = []
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    plugin = [s for s in sessions if s["uses_plugin"]]
     L.append(f"# dev-team-starter insights ({now})\n")
-    L.append("Source: Claude Code transcripts (read-only). Commands are truncated and redacted. "
-             "Costs are Claude Code's own `cost-state` figures (API list-price equivalent; on a subscription this is "
-             "value consumed, not money billed). Per-agent cost is an **estimate** that splits each model's session "
-             f"cost by token weights {WEIGHTS}.\n")
+    L.append("Source: Claude Code transcripts (read-only). Commands are truncated and redacted. Session cost is Claude "
+             "Code's own `cost-state` figure (API list-price equivalent; on a subscription this is value consumed, not money "
+             "billed). Lead and agent costs, and sessions without a `cost-state` record (marked `~`), are **estimates** "
+             "from tokens at prices fitted to those records (see the last section).\n")
     if since:
         L.append(f"Sessions active since {since.date()} only.\n")
     if missing:
         L.append("**No transcripts found for:** " + ", ".join(missing) + "\n")
+
+    # 0. summary
+    L.append("## 0. Summary (sessions that used the plugin)\n")
+    p_cost = [s["cost_usd"] for s in plugin if s["cost_usd"] is not None]
+    lead = sum(s["lead_cost_usd"] or 0 for s in plugin if s["agent_spawns"])
+    agent_sum = sum(s["agents_cost_usd"] or 0 for s in plugin if s["agent_spawns"])
+    asks_p = [e for e in events if e["kind"] == "hook_ask" and e["session"] in {s["session"] for s in plugin}]
+    reqs = sum(s["requests_main"] for s in plugin)
+    big = sum(s["large_ctx_requests"] for s in plugin)
+    items = item_rows(sessions, agents)
+    merged = [i for i in items if i["merged"]]
+    merged_known = [i["agent_cost"] for i in merged if not i["cost_unknown"]]
+    L.append(table(["measure", "value"], [
+        ["plugin sessions", len(plugin)],
+        ["cost (all plugin sessions)", total_of([s["cost_usd"] for s in plugin])],
+        ["lead vs agents, in sessions with agents", f"{share(lead, lead + agent_sum)} lead / {share(agent_sum, lead + agent_sum)} agents"],
+        ["lead requests above 250k context", f"{big} of {reqs} ({share(big, reqs)})"],
+        ["approval prompts per plugin session", f"{len(asks_p) / len(plugin):.1f}" if plugin else "-"],
+        ["approval prompts answered after > 10 min", sum(1 for e in asks_p if (e['wait_s'] or 0) > 600)],
+        ["items merged / agent cost per merged item (median of known)",
+         f"{len(merged)} / " + (f"${statistics.median(merged_known):.2f}" if merged_known else "n/a")],
+    ]))
+    L.append("")
 
     # 1. overview per project
     L.append("## 1. Overview per project\n")
@@ -512,12 +755,13 @@ def build_report(sessions, agents, events, missing, projects, since):
     for p in sorted({s["project"] for s in sessions}):
         ss = [s for s in sessions if s["project"] == p]
         asks = sum(s["asks_plugin"] + s["asks_global_guard"] + s["asks_other_hook"] for s in ss)
-        rows.append([p, len(ss), sum(s["uses_plugin"] for s in ss), f"${sum(s['cost_usd'] for s in ss):.2f}",
-                     sum(1 for s in ss if not s["has_cost"]), f"{sum(s['active_h_main'] for s in ss):.1f}",
-                     f"{sum(s['api_h'] for s in ss):.1f}", sum(s["agent_spawns"] for s in ss), asks,
-                     f"{sum(s['ask_wait_min_total'] for s in ss):.0f}",
+        known = [s["cost_usd"] for s in ss if s["cost_usd"] is not None]
+        est = any(s["cost_source"] not in ("cost-state", "n/a") for s in ss)
+        rows.append([p, len(ss), sum(s["uses_plugin"] for s in ss), ("~" if est and known else "") + total_of(known),
+                     sum(1 for s in ss if s["cost_usd"] is None), f"{sum(s['active_h_main'] for s in ss):.1f}",
+                     sum(s["agent_spawns"] for s in ss), asks, f"{sum(s['ask_wait_min_total'] for s in ss):.0f}",
                      sum(s["user_rejected"] + s["builtin_denied"] + s["harness_blocked"] for s in ss)])
-    L.append(table(["project", "sessions", "with plugin", "cost", "sessions w/o cost data", "active h (main)", "API h",
+    L.append(table(["project", "sessions", "with plugin", "cost", "sessions without cost", "active h (main)",
                     "agent runs", "hook approval prompts", "minutes until answered", "rejected/blocked"], rows))
     L.append("\n*active h* = time between transcript records with gaps over 5 min counted as idle. "
              "*minutes until answered* = time from tool call to result for prompted calls (includes run time; an upper bound on waiting).\n")
@@ -561,12 +805,6 @@ def build_report(sessions, agents, events, missing, projects, since):
     }
     L.append(table(["event", "count"], [[labels.get(k, k), v] for k, v in kinds.most_common()]))
     L.append("")
-    qs = [e for e in events if e["kind"] == "ask_user"]
-    if qs:
-        L.append("### Questions asked (headers only)\n")
-        L.append(table(["project", "actor", "headers", "answered after"],
-                       [[e["project"], e["actor"], e["reason_code"], f"{(e['wait_s'] or 0) / 60:.1f} min"] for e in qs[:30]]))
-        L.append("")
     other = [e for e in events if e["kind"] in ("builtin_denied", "harness_blocked", "user_rejected")]
     if other:
         L.append("### Rejected or blocked calls\n")
@@ -580,70 +818,137 @@ def build_report(sessions, agents, events, missing, projects, since):
     ]))
     L.append("")
 
-    # 4. agents: cost & time
-    L.append("## 4. Agents: runs, time and estimated cost\n")
+    # 4. lead efficiency
+    L.append("## 4. Lead (main session) efficiency, plugin sessions\n")
+    rows = []
+    for s in sorted(plugin, key=lambda s: s["start"]):
+        calls = s["calls_orchestrate"] + s["calls_investigate"] + s["calls_hands_on"] + s["calls_read"] + s["calls_other"]
+        rows.append([s["project"], s["session"][:8], s["plugin_version"], money(s["cost_usd"], s["cost_source"]),
+                     money(s["lead_cost_usd"], "estimate"), s["requests_main"], f"{s['ctx_first'] // 1000}k",
+                     f"{s['ctx_median'] // 1000}k", f"{s['ctx_max'] // 1000}k", s["tokens_reread_m"], s["large_ctx_requests"],
+                     share(s["calls_orchestrate"], calls), share(s["calls_investigate"] + s["calls_read"], calls),
+                     share(s["calls_hands_on"], calls)])
+    L.append(table(["project", "session", "plugin", "session cost", "lead cost", "requests", "context first",
+                    "context median", "context max", "M tokens re-read", "requests >250k", "orchestrate",
+                    "investigate/read", "hands-on"], rows))
+    L.append("\nEvery lead request re-reads its whole context, so lead cost grows with *requests × context*. "
+             "Investigation and hands-on calls are heuristic classes (Bash that edits files counts as hands-on); "
+             "they are work an agent with a ~30k starting context could do.\n")
+
+    # 5. agents
+    L.append("## 5. Agents: runs, time and cost (estimated from their tokens)\n")
     by_type = defaultdict(list)
     for a in agents:
         by_type[a["type"]].append(a)
-    rows = []
 
     def known(rs):
         return [a["est_cost_usd"] for a in rs if a["est_cost_usd"] is not None]
 
+    rows = []
     for t, rs in sorted(by_type.items(), key=lambda kv: -sum(known(kv[1]))):
-        mins = [a["active_min"] for a in rs]
-        costs = known(rs)
+        mins, costs = [a["active_min"] for a in rs], known(rs)
         verdicts = Counter(a["verdict"] for a in rs if a["verdict"])
-        rows.append([t, len(rs), f"${sum(costs):.2f}" + (f" ({len(rs) - len(costs)} n/a)" if len(costs) < len(rs) else ""),
-                     f"${statistics.median(costs):.2f}" if costs else "n/a",
+        models = Counter(a["model"] for a in rs)
+        rows.append([t, len(rs), total_of([a["est_cost_usd"] for a in rs]),
+                     f"${statistics.median(costs):.2f}" if costs else "n/a", ", ".join(f"{m} {n}" for m, n in models.most_common()),
+                     f"{statistics.median([a['first_context'] for a in rs]) // 1000:.0f}k",
                      f"{statistics.median(mins):.0f}", f"{pct(mins, 0.9):.0f}", sum(a["tool_errors"] for a in rs),
                      sum(a["hook_asks"] for a in rs), ", ".join(f"{k} {v}" for k, v in verdicts.most_common()) or "-"])
-    L.append(table(["agent type", "runs", "est. cost", "median cost/run", "median active min", "p90 active min",
-                    "failed tool calls", "approval prompts", "verdicts"], rows))
-    L.append("\n*failed tool calls* include ordinary non-zero exits (a failing test, `grep` with no match); "
-             "they are not all problems. *n/a* = the session has no cost record.\n")
-    team = [s for s in sessions if s["has_cost"] and s["agent_spawns"] and s["uses_plugin"]]
-    team_ids = {s["session"][:8] for s in team}
-    team_cost = sum(s["cost_usd"] for s in team)
-    agent_cost = sum(a["est_cost_usd"] or 0.0 for a in agents if a["session"] in team_ids)
-    if team_cost:
-        L.append(f"In the {len(team)} plugin sessions that ran agents and have cost data, agents account for about "
-                 f"**{agent_cost / team_cost:.0%}** (${agent_cost:.2f} of ${team_cost:.2f}); the rest is the main (lead) session.\n")
+    L.append(table(["agent type", "runs", "cost", "median cost/run", "models", "starting context", "median active min",
+                    "p90 active min", "failed tool calls", "approval prompts", "verdicts"], rows))
+    L.append("\n*failed tool calls* include ordinary non-zero exits (a failing test, `grep` with no match).\n")
 
-    # 5. review loops
-    L.append("## 5. Work items and review rounds\n")
-    per_key = defaultdict(Counter)
-    verdicts = defaultdict(list)
-    for s in sessions:
-        for sp in s["_spawns"]:
-            for k in sp["keys"][:1]:
-                per_key[(s["project"], k)][short_type(sp["type"])] += 1
-                if sp["verdict"]:
-                    verdicts[(s["project"], k)].append(sp["verdict"])
-    rows = []
-    for (p, k), c in sorted(per_key.items(), key=lambda kv: -sum(kv[1].values())):
-        rows.append([p, k, sum(c.values()), sum(v for t, v in c.items() if t in REVIEW_TYPES),
-                     ", ".join(f"{t} {v}" for t, v in c.most_common()), ", ".join(verdicts[(p, k)]) or "-"])
-    L.append(table(["project", "item", "agent runs", "review runs", "by type", "review verdicts in order"], rows[:25]))
-    L.append("\nItem keys are taken from each Agent call's description (GH-n, T-n, #n). Runs without a key are not listed.\n")
+    # 6. security routing
+    sec = [a for a in agents if a["type"] == "security-reviewer"]
+    L.append(f"## 6. Security review routing ({len(sec)} runs)\n")
+    if sec:
+        L.append(table(["measure", "value"], [
+            ["runs with a named trigger (`trigger:` in the description)", f"{sum(a['trigger_named'] for a in sec)} of {len(sec)}"],
+            ["models used", ", ".join(f"{m} {n}" for m, n in Counter(a["model"] for a in sec).most_common())],
+            ["runs the lead asked to run on opus", sum(1 for a in sec if a["model_requested"] == "opus")],
+            ["cost", total_of([a["est_cost_usd"] for a in sec])],
+        ]))
+        L.append("")
+        L.append(table(["project", "description", "item", "model", "trigger named", "verdict", "cost"],
+                       [[a["project"], a["description"][:60], a["item"] or "-", a["model"], "yes" if a["trigger_named"] else "no",
+                         a["verdict"] or "-", money(a["est_cost_usd"])] for a in sorted(sec, key=lambda a: a["start"])]))
+        L.append("\nSince plugin 1.2.0 every security review should name its trigger, and only auth, access-rule, crypto, "
+                 "payment and baseline reviews should run on opus.\n")
 
-    # 6. sessions
-    L.append("## 6. Sessions\n")
-    rows = [[s["project"], s["session"][:8], s["start"][:10], "yes" if s["uses_plugin"] else "no", s["plugin_skills"] or "-",
-             f"${s['cost_usd']:.2f}" if s["has_cost"] else "n/a", s["active_h_main"], s["agent_spawns"],
-             s["asks_plugin"], s["asks_global_guard"], s["permission_modes"]]
+    # 7. work items
+    L.append("## 7. Work items (agent runs grouped by issue key or PR)\n")
+    rows = [[i["project"], i["item"], "yes" if i["merged"] else "no", i["runs"], i["review_runs"],
+             ", ".join(i["verdicts"]) or "-", ("n/a" if i["cost_unknown"] and not i["agent_cost"] else f"${i['agent_cost']:.2f}" + (" +n/a" if i["cost_unknown"] else "")),
+             f"{i['hours_to_merge']:.1f}" if i["hours_to_merge"] is not None else "-", i["by_type"]]
+            for i in sorted(items, key=lambda i: -i["agent_cost"])]
+    L.append(table(["project", "item", "merged", "agent runs", "review runs", "review verdicts in order", "agent cost",
+                    "hours first run → merge", "runs by type"], rows[:40]))
+    L.append("\nAn item is the tracker key (GH-n, T-n) or a PR number; a PR is mapped to the key in its title when the "
+             "transcript shows it being created. *merged* = a successful `gh pr merge` in the transcripts.\n")
+
+    # 8. sessions
+    L.append("## 8. Sessions\n")
+    rows = [[s["project"], s["session"][:8], s["start"][:10], s["plugin_version"], "yes" if s["uses_plugin"] else "no",
+             s["plugin_skills"] or "-", money(s["cost_usd"], s["cost_source"]), s["active_h_main"], s["agent_spawns"],
+             s["prs_merged"], s["asks_plugin"], s["asks_global_guard"], s["permission_modes"]]
             for s in sorted(sessions, key=lambda s: s["start"])]
-    L.append(table(["project", "session", "start", "plugin", "skills", "cost", "active h", "agents", "plugin asks",
-                    "global-guard asks", "permission modes"], rows))
+    L.append(table(["project", "session", "start", "plugin version", "plugin", "skills", "cost", "active h", "agents",
+                    "PRs merged", "plugin asks", "global-guard asks", "permission modes"], rows))
 
-    # 7. gaps
-    L.append("\n## 7. What this data cannot tell you\n")
+    # 9. cost model
+    L.append("\n## 9. Cost model\n")
+    L.append(f"Price structure relative to uncached input: {RATIOS}. One scale per model is fitted to this run's "
+             "`cost-state` records; the error shows how well the structure fits that model.\n")
+    L.append(table(["model", "sessions", "USD per 1M input-equivalent tokens", "median error", "max error"],
+                   [[m, r["n"], f"{r['per_unit'] * 1e6:.2f}", f"{r['median_err']:.1%}", f"{r['max_err']:.1%}"]
+                    for m, r in sorted(rates.items())]))
+
+    # 10. gaps
+    L.append("\n## 10. What this data cannot tell you\n")
     L.append("- Native Claude Code permission prompts that you **approved** leave no record; only hook prompts, rejections "
              "and slow Edit/Write calls are visible.\n"
              "- Whether the result was good: defects found later, reverted PRs and your satisfaction are not in the transcripts.\n"
-             "- Cost for sessions without a `cost-state` record (older sessions) is missing, not zero.\n"
+             "- PRs created or merged outside these sessions (GitHub UI, other tools) are not counted.\n"
+             "- The plugin version is the plugin commit at the session start; uncommitted plugin edits are not visible.\n"
              "- Work done in other tools (Codex, Cursor, Paseo agents on other providers) is not included.\n")
     return "\n".join(L) + "\n"
+
+
+def item_rows(sessions, agents):
+    """Agent runs grouped per work item, with merge status and cost."""
+    items = {}
+    merged_at = {}
+    for s in sessions:
+        for item, ts in s["_prs_merged"].items():
+            merged_at[(s["project"], item)] = ts
+    first_run = {}
+    for a in sorted(agents, key=lambda a: a["start"]):
+        if not a["item"]:
+            continue
+        key = (a["project"], a["item"])
+        it = items.setdefault(key, {"project": a["project"], "item": a["item"], "runs": 0, "review_runs": 0, "verdicts": [],
+                                    "agent_cost": 0.0, "cost_unknown": False, "types": Counter()})
+        it["runs"] += 1
+        it["types"][a["type"]] += 1
+        if a["type"] in REVIEW_TYPES:
+            it["review_runs"] += 1
+            if a["verdict"]:
+                it["verdicts"].append(a["verdict"])
+        if a["est_cost_usd"] is None:
+            it["cost_unknown"] = True
+        else:
+            it["agent_cost"] += a["est_cost_usd"]
+        start = parse_ts(a["start"])
+        if start and (key not in first_run or start < first_run[key]):
+            first_run[key] = start
+    out = []
+    for key, it in items.items():
+        m = merged_at.get(key)
+        it["merged"] = m is not None
+        it["hours_to_merge"] = (m - first_run[key]).total_seconds() / 3600 if m and key in first_run else None
+        it["by_type"] = ", ".join(f"{t} {n}" for t, n in it.pop("types").most_common())
+        out.append(it)
+    return out
 
 
 # ---------------------------------------------------------------- output
@@ -670,11 +975,13 @@ def main(argv=None):
     ap.add_argument("--projects-root", default=os.path.expanduser("~/.claude/projects"))
     ap.add_argument("--since", help="YYYY-MM-DD: only sessions active on or after this date")
     ap.add_argument("--out", help="output dir (default ~/.dev-team-insights/<timestamp>)")
+    ap.add_argument("--plugin-repo", default=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                    help="plugin git repo, to show the plugin version each session started with (default: this repo)")
     args = ap.parse_args(argv)
     since = datetime.strptime(args.since, "%Y-%m-%d").replace(tzinfo=timezone.utc) if args.since else None
     out = args.out or os.path.expanduser("~/.dev-team-insights/" + datetime.now().strftime("%Y%m%d-%H%M%S"))
-    sessions, agents, events, missing = collect(args.project, args.projects_root, since)
-    report = build_report(sessions, agents, events, missing, args.project, since)
+    sessions, agents, events, missing, rates = collect(args.project, args.projects_root, since, args.plugin_repo)
+    report = build_report(sessions, agents, events, missing, rates, args.project, since)
     write_outputs(out, sessions, agents, events, report)
     print(f"{len(sessions)} sessions, {len(agents)} agent runs, {len(events)} events -> {out}")
     if missing:

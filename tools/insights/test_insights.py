@@ -59,7 +59,8 @@ MAIN = [
     hook(63, "t2", "ask", PLUGIN_PR_REASON),
     result(90, "t2", "The user doesn't want to proceed with this tool use. The tool use was rejected.", True),
     assistant(91, "m3", [tool_use("t3", "Agent", {"subagent_type": "dev-team-starter:qa-engineer", "description": "Review PR #12 (GH-5)", "prompt": "..."}),
-                         tool_use("t4", "Agent", {"subagent_type": "dev-team-starter:security-reviewer", "description": "Security review GH-5", "prompt": "..."})]),
+                         tool_use("t4", "Agent", {"subagent_type": "dev-team-starter:security-reviewer", "model": "opus",
+                                                  "description": "Security review PR 12, trigger: webhook input", "prompt": "..."})]),
     result(300, "t3", "done"),
     result(310, "t4", "done"),
     assistant(311, "m4", [tool_use("t5", "Bash", {"command": "rm -rf ~"})]),
@@ -69,9 +70,16 @@ MAIN = [
     assistant(320, "m5", [tool_use("t6", "AskUserQuestion", {"questions": [{"header": "Commit", "question": "q?"}]})]),
     result(380, "t6", "answered"),
     assistant(381, "m6", [tool_use("t7", "Skill", {"skill": "dev-team-starter:team-lead"})]),
-    {"type": "cost-state", "sessionId": "s1", "totalCostUSD": 5.0, "totalAPIDuration": 60000, "modelUsage": {}},
-    {"type": "cost-state", "sessionId": "s1", "totalCostUSD": 8.0, "totalAPIDuration": 120000,
-     "modelUsage": {"claude-opus-5-5": {"costUSD": 7.0}, "claude-sonnet-5-5": {"costUSD": 1.0}}},
+    assistant(382, "m7", [tool_use("t8", "Bash", {"command": "gh pr create --base main --head fix/GH-5-y --title \"GH-5 fix(x): y\" --body-file -"})]),
+    result(383, "t8", "https://github.com/o/r/pull/12"),
+    assistant(384, "m8", [tool_use("t9", "Bash", {"command": "gh pr merge 12 --squash --delete-branch"})]),
+    result(385, "t9", "merged"),
+    {"type": "cost-state", "sessionId": "s1", "totalCostUSD": 2.0, "totalAPIDuration": 60000, "modelUsage": {}},
+    # opus: 8 unique main messages x (10 in, 100 out, 1000 cache read) = 4480 weighted units at $1e-3
+    # sonnet: 3 agent messages x the same = 1680 units at $5e-4
+    {"type": "cost-state", "sessionId": "s1", "totalCostUSD": 5.32, "totalAPIDuration": 120000,
+     "modelUsage": {"claude-opus-5-5": {"inputTokens": 80, "outputTokens": 800, "cacheReadInputTokens": 8000, "costUSD": 4.48},
+                    "claude-sonnet-5-5": {"inputTokens": 30, "outputTokens": 300, "cacheReadInputTokens": 3000, "costUSD": 0.84}}},
     {"type": "system", "subtype": "api_error", "timestamp": ts(390)},
 ]
 
@@ -81,6 +89,9 @@ QA_AGENT = [
 ]
 QA_META = {"agentType": "dev-team-starter:qa-engineer", "toolUseId": "t3", "description": "Review PR #12 (GH-5)",
            "model": "claude-sonnet-5-5", "finished": True, "requestShape": "background", "worktreePath": "/x"}
+SEC_AGENT = [assistant(150, "s1", [{"type": "text", "text": "VERDICT: APPROVED"}], model="claude-sonnet-5-5")]
+SEC_META = {"agentType": "dev-team-starter:security-reviewer", "toolUseId": "t4",
+            "description": "Security review PR 12, trigger: webhook input", "model": "claude-sonnet-5-5", "finished": True}
 
 
 def write_jsonl(path, records):
@@ -101,10 +112,13 @@ class Fixture(unittest.TestCase):
         write_jsonl(os.path.join(d, "s1", "subagents", "agent-qa1.jsonl"), QA_AGENT)
         with open(os.path.join(d, "s1", "subagents", "agent-qa1.meta.json"), "w") as fh:
             json.dump(QA_META, fh)
+        write_jsonl(os.path.join(d, "s1", "subagents", "agent-sec1.jsonl"), SEC_AGENT)
+        with open(os.path.join(d, "s1", "subagents", "agent-sec1.meta.json"), "w") as fh:
+            json.dump(SEC_META, fh)
         # a worktree dir of the same project (included) and a similarly named project (excluded)
         write_jsonl(os.path.join(self.root, enc + "--claude-worktrees-agent-x", "s2.jsonl"), [assistant(0, "w1", [])])
         write_jsonl(os.path.join(self.root, enc + "2", "s3.jsonl"), [assistant(0, "z1", [])])
-        self.sessions, self.agents, self.events, self.missing = insights.collect([PROJECT], self.root)
+        self.sessions, self.agents, self.events, self.missing, self.rates = insights.collect([PROJECT], self.root)
         self.s1 = next(s for s in self.sessions if s["session"] == "s1")
 
     def tearDown(self):
@@ -168,22 +182,47 @@ class CollectTests(Fixture):
         self.assertEqual((q["reason_code"], q["wait_s"]), ("Commit", 60.0))
 
     def test_cost_is_max_cost_state_and_tokens_deduped(self):
-        self.assertEqual(self.s1["cost_usd"], 8.0)
+        self.assertEqual((self.s1["cost_usd"], self.s1["cost_source"]), (5.32, "cost-state"))
         self.assertTrue(self.s1["uses_plugin"])
         self.assertEqual(self.s1["plugin_skills"], "team-lead")
         main = insights.analyze_file(os.path.join(self.root, insights.encode_project_path(PROJECT), "s1.jsonl"), "p", "s1", "main")
-        self.assertEqual(main["tokens"]["claude-opus-5-5"]["output"], 600)  # 6 unique message ids x 100
+        self.assertEqual(main["tokens"]["claude-opus-5-5"]["output"], 800)  # 8 unique message ids x 100
 
     def test_agent_row_verdict_cost_and_review_keys(self):
-        self.assertEqual(len(self.agents), 1)
-        a = self.agents[0]
-        self.assertEqual((a["type"], a["verdict"], a["issue_keys"]), ("qa-engineer", "CHANGES REQUESTED", "GH-5 #12"))
-        self.assertAlmostEqual(a["est_cost_usd"], 1.0, places=3)  # only sonnet user in the session
+        self.assertEqual(len(self.agents), 2)
+        a = next(a for a in self.agents if a["type"] == "qa-engineer")
+        self.assertEqual((a["verdict"], a["issue_keys"], a["item"]), ("CHANGES REQUESTED", "GH-5 #12", "GH-5"))
+        self.assertAlmostEqual(a["est_cost_usd"], 0.56, places=3)  # 1120 weighted sonnet units x $5e-4
         self.assertEqual(self.s1["review_spawns"], 2)
+
+    def test_prices_fit_exactly_and_lead_cost_is_from_its_tokens(self):
+        self.assertAlmostEqual(self.rates["claude-opus-5-5"]["per_unit"], 1e-3)
+        self.assertAlmostEqual(self.rates["claude-sonnet-5-5"]["per_unit"], 5e-4)
+        self.assertLess(self.rates["claude-opus-5-5"]["max_err"], 1e-9)
+        self.assertAlmostEqual(self.s1["lead_cost_usd"], 4.48, places=2)
+        self.assertAlmostEqual(self.s1["agents_cost_usd"], 0.84, places=2)
+
+    def test_lead_context_and_call_mix(self):
+        self.assertEqual((self.s1["requests_main"], self.s1["ctx_first"], self.s1["ctx_max"]), (8, 1010, 1010))
+        # Agent x2, AskUserQuestion, Skill, gh pr create x2, gh pr merge = orchestrate; two rm commands = investigate
+        self.assertEqual((self.s1["calls_orchestrate"], self.s1["calls_investigate"], self.s1["calls_hands_on"]), (7, 2, 0))
+
+    def test_pr_is_mapped_to_its_issue_and_merged(self):
+        self.assertEqual((self.s1["prs_created"], self.s1["prs_merged"]), (1, 1))
+        items = {i["item"]: i for i in insights.item_rows(self.sessions, self.agents)}
+        gh5 = items["GH-5"]  # the review of "PR 12" and of "#12 (GH-5)" are one item
+        self.assertEqual((gh5["merged"], gh5["runs"], gh5["review_runs"]), (True, 2, 2))
+        self.assertEqual(gh5["verdicts"], ["CHANGES REQUESTED", "APPROVED"])  # ordered by agent start time
+
+    def test_security_routing_fields(self):
+        sec = next(a for a in self.agents if a["type"] == "security-reviewer")
+        self.assertEqual((sec["trigger_named"], sec["model_requested"], sec["item"]), (True, "opus", "GH-5"))
+        qa = next(a for a in self.agents if a["type"] == "qa-engineer")
+        self.assertFalse(qa["trigger_named"])
 
     def test_cli_writes_redacted_outputs(self):
         out = os.path.join(self.tmp.name, "out")
-        insights.main(["--project", PROJECT, "--projects-root", self.root, "--out", out])
+        insights.main(["--project", PROJECT, "--projects-root", self.root, "--out", out, "--plugin-repo", self.tmp.name])
         names = sorted(os.listdir(out))
         self.assertEqual(names, ["agents.csv", "events.jsonl", "report.md", "sessions.csv"])
         texts = {}
@@ -194,21 +233,55 @@ class CollectTests(Fixture):
         self.assertNotIn("TESTSECRET", blob)
         self.assertNotIn("me@example.com", blob)
         report = texts["report.md"]
-        for heading in ("## 1. Overview", "## 2. Approval prompts", "## 4. Agents", "## 5. Work items", "## 7. What this data cannot"):
+        for heading in ("## 0. Summary", "## 1. Overview", "## 2. Approval prompts", "## 4. Lead", "## 5. Agents",
+                        "## 6. Security review routing", "## 7. Work items", "## 9. Cost model", "## 10. What this data cannot"):
             self.assertIn(heading, report)
         self.assertIn("GH-5", report)
 
-    def test_agent_cost_is_unknown_without_cost_state(self):
+    def test_cost_is_unknown_when_no_session_has_cost_state(self):
         d = os.path.join(self.root, insights.encode_project_path(PROJECT))
         write_jsonl(os.path.join(d, "s1.jsonl"), [r for r in MAIN if r.get("type") != "cost-state"])
-        _, agents, _, _ = insights.collect([PROJECT], self.root)
-        self.assertIsNone(agents[0]["est_cost_usd"])
-        report = insights.build_report(*insights.collect([PROJECT], self.root), [PROJECT], None)
-        self.assertIn("(1 n/a)", report)
+        sessions, agents, events, missing, rates = insights.collect([PROJECT], self.root)
+        self.assertEqual(rates, {})
+        self.assertTrue(all(a["est_cost_usd"] is None for a in agents))
+        s1 = next(s for s in sessions if s["session"] == "s1")
+        self.assertEqual((s1["cost_usd"], s1["cost_source"]), (None, "n/a"))
+        report = insights.build_report(sessions, agents, events, missing, rates, [PROJECT], None)
+        self.assertIn("| qa-engineer | 1 | n/a |", report)  # unknown, not $0.00
+        self.assertNotIn("$0.00", report)
+
+    def test_session_without_cost_state_is_estimated_from_fitted_prices(self):
+        d = os.path.join(self.root, insights.encode_project_path(PROJECT))
+        write_jsonl(os.path.join(d, "s4.jsonl"), [r for r in MAIN if r.get("type") != "cost-state"])
+        sessions, *_ = insights.collect([PROJECT], self.root)
+        s4 = next(s for s in sessions if s["session"] == "s4")
+        self.assertEqual(s4["cost_source"], "estimate")
+        self.assertAlmostEqual(s4["cost_usd"], 4.48, places=2)  # lead tokens only; s4 has no agents
+
+    def test_stale_cost_state_is_topped_up_with_an_estimate(self):
+        # Seen in a real session: cost-state written a third of the way in, the session went on.
+        d = os.path.join(self.root, insights.encode_project_path(PROJECT))
+        stale = {"type": "cost-state", "sessionId": "s5", "totalCostUSD": 2.24, "totalAPIDuration": 1,
+                 "modelUsage": {"claude-opus-5-5": {"inputTokens": 40, "outputTokens": 400, "cacheReadInputTokens": 4000, "costUSD": 2.24}}}
+        write_jsonl(os.path.join(d, "s5.jsonl"), [r for r in MAIN if r.get("type") != "cost-state"] + [stale])
+        sessions, *_ = insights.collect([PROJECT], self.root)
+        s5 = next(s for s in sessions if s["session"] == "s5")
+        self.assertEqual(s5["cost_source"], "cost-state+estimate")
+        self.assertAlmostEqual(s5["cost_usd"], 4.48, places=2)  # 2.24 recorded + 2240 more weighted units x $1e-3
+        self.assertEqual(self.s1["cost_source"], "cost-state")  # tokens match: not stale
+
+    def test_plugin_version_at_session_start(self):
+        from datetime import datetime, timezone
+        t = lambda d: datetime(2026, 12, d, tzinfo=timezone.utc)
+        hist = [(t(8), "1.1.0", "aaa"), (t(9), "1.2.0", "bbb")]
+        self.assertEqual(insights.version_at(hist, t(8)), "1.1.0 (aaa)")
+        self.assertEqual(insights.version_at(hist, t(10)), "1.2.0 (bbb)")
+        self.assertEqual(insights.version_at(hist, t(7)), "before git history")
+        self.assertEqual(insights.version_at([], t(7)), "unknown")
 
     def test_since_filter_and_missing_project(self):
         from datetime import datetime, timezone
-        s, _, _, missing = insights.collect([PROJECT, "/nope/x"], self.root, since=datetime(2027, 1, 1, tzinfo=timezone.utc))
+        s, _, _, missing, _ = insights.collect([PROJECT, "/nope/x"], self.root, since=datetime(2027, 1, 1, tzinfo=timezone.utc))
         self.assertEqual(s, [])
         self.assertEqual(missing, ["/nope/x"])
 
