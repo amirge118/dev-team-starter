@@ -204,6 +204,7 @@ class CollectTests(Fixture):
 
     def test_lead_context_and_call_mix(self):
         self.assertEqual((self.s1["requests_main"], self.s1["ctx_first"], self.s1["ctx_max"]), (8, 1010, 1010))
+        self.assertEqual(self.s1["lead_model"], "claude-opus-5-5")  # to compare opus and sonnet leads
         # Agent x2, AskUserQuestion, Skill, gh pr create x2, gh pr merge = orchestrate; two rm commands = investigate
         self.assertEqual((self.s1["calls_orchestrate"], self.s1["calls_investigate"], self.s1["calls_hands_on"]), (7, 2, 0))
 

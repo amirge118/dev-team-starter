@@ -654,6 +654,7 @@ def summarize_session(main, subs, rates, history=()):
         "lead_cost_usd": round(lead_cost, 2) if lead_cost is not None else None,
         "agents_cost_usd": round(agents_cost, 2) if agents_cost is not None else None,
         "cost_by_model": json.dumps({m: round(v, 2) for m, v in model_cost.items()}),
+        "lead_model": max(main["tokens"], key=lambda m: main["tokens"][m]["output"]) if main["tokens"] else "",
         "requests_main": len(ctx), "ctx_first": ctx[0] if ctx else 0,
         "ctx_median": int(statistics.median(ctx)) if ctx else 0, "ctx_max": max(ctx) if ctx else 0,
         "tokens_reread_m": round(sum(ctx) / 1e6, 1), "large_ctx_requests": sum(1 for c in ctx if c > LARGE_CONTEXT),
@@ -823,12 +824,12 @@ def build_report(sessions, agents, events, missing, rates, projects, since):
     rows = []
     for s in sorted(plugin, key=lambda s: s["start"]):
         calls = s["calls_orchestrate"] + s["calls_investigate"] + s["calls_hands_on"] + s["calls_read"] + s["calls_other"]
-        rows.append([s["project"], s["session"][:8], s["plugin_version"], money(s["cost_usd"], s["cost_source"]),
-                     money(s["lead_cost_usd"], "estimate"), s["requests_main"], f"{s['ctx_first'] // 1000}k",
+        rows.append([s["project"], s["session"][:8], s["plugin_version"], s["lead_model"].replace("claude-", ""),
+                     money(s["cost_usd"], s["cost_source"]), money(s["lead_cost_usd"], "estimate"), s["requests_main"], f"{s['ctx_first'] // 1000}k",
                      f"{s['ctx_median'] // 1000}k", f"{s['ctx_max'] // 1000}k", s["tokens_reread_m"], s["large_ctx_requests"],
                      share(s["calls_orchestrate"], calls), share(s["calls_investigate"] + s["calls_read"], calls),
                      share(s["calls_hands_on"], calls)])
-    L.append(table(["project", "session", "plugin", "session cost", "lead cost", "requests", "context first",
+    L.append(table(["project", "session", "plugin", "lead model", "session cost", "lead cost", "requests", "context first",
                     "context median", "context max", "M tokens re-read", "requests >250k", "orchestrate",
                     "investigate/read", "hands-on"], rows))
     L.append("\nEvery lead request re-reads its whole context, so lead cost grows with *requests × context*. "
