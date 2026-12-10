@@ -89,7 +89,8 @@ See `references/git-workflow.md`. In short:
 
 ## References (load on demand)
 - `references/config.md`: every config field and what reads it.
-- `references/status-template.md`: the `docs/STATUS.md` format and the handoff block.
+- `references/status-template.md`: the `docs/STATUS.md` format, the handoff block and the stage summary to the user.
+- `references/planning.md`: slice first, then widen; when work is vertical or horizontal; the milestone card.
 - `references/git-workflow.md`: branches, commits, PRs and branch protection.
 - `references/trackers/*.md`: one adapter per tracker.
 - `references/integrations/*.md`: Figma, Vercel, Supabase and the GitHub MCP server.

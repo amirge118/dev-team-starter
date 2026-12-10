@@ -116,6 +116,10 @@ Baseline values are from `docs/findings/2026-12-09-baseline-metrics.json` (6 plu
 - Keep the lead on opus during these days; the sonnet trial comes after the checkpoint.
 - Avoid plugin changes during the window. If one is urgent, note its date here so it can be separated.
 
+### Plugin changes inside the window
+- 2026-12-10, plugin 1.4.0 (user request): P10 planning (slice first, then widen), P11 stage summary, T9 friction log. They change planning docs and the lead's summaries, not routing, models or hooks. Expected effect on the metrics: none on M1–M5 and M11; slightly more lead output at gates (M6, M8). Sessions in the window may show 1.3.0 or 1.4.0; both count.
+- At the checkpoint, also collect open rows from each project's `docs/FRICTION.md` into `docs/FRICTION_LOG.md` (command in that file).
+
 ## Known limits
 
 - Costs are partly estimates (`cost-state` snapshots, fitted prices). Counts are exact.

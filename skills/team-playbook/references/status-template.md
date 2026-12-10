@@ -55,3 +55,21 @@ The team's shared memory. Every agent appends a handoff block; the team-lead kee
 **Blockers / questions:** ... (addressed to whom)
 **Next:** <agent-name> — <what>
 ```
+
+## Stage summary (team-lead to the user)
+
+Sent at every gate, at sprint end, when a milestone closes and when a round ends. It is a message to the user in `language.user`, also posted on the epic. Keep the section order so the user always knows where to look. Lead with the outcome and stay under about 25 lines. Each section takes 1–3 lines; leave none out (write "none" instead).
+
+```markdown
+## <Stage or milestone>: <outcome in one line>
+
+**Where we are:** stage <n> of the flow (<name>) · milestone <Mx> (<kind>) · <done>/<total> items.
+**What stands now:** what works for the user, and how to see it (link, preview URL, command).
+**What was done:** up to 5 items with links (PRs, docs, design).
+**Decisions and assumptions:** what was decided, and which assumptions you should confirm.
+**Not in yet, on purpose:** what is missing, and the milestone it lands in.
+**What's next:** the next stage or milestone, what it adds to what stands, and why it comes now.
+**What I need from you:** an approval or answer, or "nothing, continuing".
+```
+
+When `language.user` is a right-to-left language (Hebrew, Arabic), start every heading, line, list item and table cell with a word in that language, and keep code, file names and identifiers mid-line.

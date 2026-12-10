@@ -66,7 +66,7 @@ Send the user, in `language.user`:
 - the baseline table;
 - the top 5 risks;
 - the backlog that was created;
-- a suggested first sprint.
+- a suggested first sprint, as milestones per `team-playbook` `references/planning.md` (hardening milestones grouped by what they protect, not one "Foundations" bucket).
 
 Wait for the user's confirmation before any code change. Offer to put the adoption files (config, `.mcp.json`, docs) on a branch `chore/adopt-dev-team` with a PR. Commit them only if the user says yes, staging them by explicit paths.
 

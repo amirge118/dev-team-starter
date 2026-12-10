@@ -1,6 +1,6 @@
 # Improvement plan: evidence first, one change at a time
 
-Status: P1–P4 and P8 applied on 2026-12-09 (plugin 1.2.0); P9 and tracking T1, T4, T6–T8 applied the same day (plugin 1.3.0, insights v2). Next: the checkpoint on 2026-12-12, see `docs/CHECKPOINT_2026-12-12.md` (baseline: `docs/findings/2026-12-09-baseline-metrics.json`); then P5 and P7 as it decides.
+Status: P1–P4 and P8 applied on 2026-12-09 (plugin 1.2.0); P9 and tracking T1, T4, T6–T8 applied the same day (plugin 1.3.0, insights v2). P10, P11 and the friction log applied on 2026-12-10 (plugin 1.4.0), at the user's request inside the checkpoint window. Next: the checkpoint on 2026-12-12, see `docs/CHECKPOINT_2026-12-12.md` (baseline: `docs/findings/2026-12-09-baseline-metrics.json`); then P5 and P7 as it decides.
 
 ## Goal
 Improve the plugin from measured evidence, not impressions. The user's priorities, in order:
@@ -46,6 +46,10 @@ more parallel work today means more agents stopped on prompts.
 
 | P9 | team-lead "Lead economy": delegate investigation and hands-on work, batch checks, small output, one session per round (from P6's analysis: `docs/findings/2026-12-09-cost-and-lead.md`) | — | M6, M8, M9 |
 
+| P10 | Planning: slice first, then widen. New playbook `references/planning.md` (slice / widen / foundation / hardening, when to go vertical or horizontal, milestone card); PM, architect, `project-adopt` and team-lead follow it; a sprint serves one milestone | Friction log 2026-12-10 (planning) | Eval `roadmap-slices` (not run yet, billed); next roadmap the PM writes: every milestone has a card, M1 is a walking skeleton, no unexplained horizontal bucket |
+| P11 | Stage summary: fixed 7-part message to the user at every gate, sprint end, milestone close and round end (`references/status-template.md`) | Friction log 2026-12-10 (summaries) | User feedback on the next summaries; friction rows in area `summaries` stop |
+| T9 | Friction log: the team-lead records the user's complaints in each project's `docs/FRICTION.md`; rolled up in `docs/FRICTION_LOG.md` at each checkpoint | User request 2026-12-10 | Collected at every checkpoint |
+
 Re-measure after a week of real use: `python3 -I tools/insights/insights.py ... --since 2026-12-10`, then compare with the baseline and record the result in `docs/findings/`.
 
 ## Candidate changes (ranked by evidence)
@@ -71,6 +75,7 @@ Re-measure after a week of real use: `python3 -I tools/insights/insights.py ... 
 | T6 | Done: lead efficiency per session (requests, context, call mix) | M8, M9 |
 | T7 | Done: work items (agent runs per issue/PR, merged, cost, hours to merge) | M10 |
 | T8 | Done: security routing compliance (trigger named, model) | M11 |
+| E1 | Agent model experiment: run the same kind of item (e.g. backend-developer) on `opus` for a few rounds and compare requests, output tokens, tool errors, review rounds and cost per merged item with `sonnet` | The Opus vs Sonnet estimate assumes equal tokens; no same-task data yet |
 | T5 | Only if T1–T4 leave gaps: a local event log via a plugin hook (e.g. permission requests) | native prompts are invisible today |
 
 ## Decisions needed from the user

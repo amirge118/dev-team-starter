@@ -26,7 +26,7 @@ A generic AI software team for Claude Code. Each project tailors it through one 
 | Agent | `devops-engineer` | Repo, CI/CD, environments, releases (`sonnet`) |
 | Hooks | `hooks/hooks.json` | Safety guard, secret scan on commit, config-drift report at session start |
 | Tools | `tools/insights/` | Reads the Claude Code transcripts of projects that use the plugin: approval prompts, blockers, time and cost per session and agent (see `docs/IMPROVEMENT_PLAN.md`) |
-| Evals | `evals/` | Seven routing and behavior cases for `claude plugin eval` |
+| Evals | `evals/` | Eight routing and behavior cases for `claude plugin eval` |
 
 ## Per-project adaptation
 1. Install or load the plugin, open the project, and run `/project-setup` (new project) or `/project-adopt` (existing code).
@@ -73,9 +73,9 @@ Agents do the specialist work in their own context; a subagent cannot start othe
 ```bash
 claude plugin eval ./dev-team-starter --scaffold --runs 1 --no-publish
 ```
-- `--scaffold` is needed because five cases build a fixture repo with `scaffold.sh`.
+- `--scaffold` is needed because six cases build a fixture repo with `scaffold.sh`.
 - Each run is a real Claude session billed to your account. Start with `--case <name> --runs 1`, and use `--max-cost-usd` for a hard ceiling.
-- Cases: new project → setup, lite mode for a typo fix, adopting an existing repo, Hebrew status from the local backlog, security routing before merge, no security review for an internal-only change, and a negative case (an unrelated question doesn't trigger team skills).
+- Cases: new project → setup, lite mode for a typo fix, adopting an existing repo, Hebrew status from the local backlog, security routing before merge, no security review for an internal-only change, a roadmap that stands up a slice first and widens it (`roadmap-slices`, runs agents, so it costs more), and a negative case (an unrelated question doesn't trigger team skills).
 
 ## Requirements
 - Git, the GitHub CLI (`gh auth login`), Python 3. gitleaks is optional.
