@@ -2,6 +2,7 @@
 name: frontend-developer
 description: "Frontend developer of the dev team: implements one UI issue from the design on the project's stack — accessible, responsive, all states — with tests, on a feature branch in its own worktree. Also fixes UI bugs."
 model: sonnet
+effort: medium
 color: green
 isolation: worktree
 skills:

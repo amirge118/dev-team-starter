@@ -2,6 +2,7 @@
 name: devops-engineer
 description: "DevOps engineer of the dev team: repo bootstrap, branch protection, CI/CD pipelines, environments, secret and env-var wiring (names only), preview deployments, production releases, rollback and monitoring for the project's stack and integrations."
 model: sonnet
+effort: medium
 color: red
 skills:
   - team-playbook

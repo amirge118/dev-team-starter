@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import insights  # noqa: E402
@@ -187,6 +188,103 @@ class CollectTests(Fixture):
         self.assertEqual(self.s1["plugin_skills"], "team-lead")
         main = insights.analyze_file(os.path.join(self.root, insights.encode_project_path(PROJECT), "s1.jsonl"), "p", "s1", "main")
         self.assertEqual(main["tokens"]["claude-opus-5-5"]["output"], 800)  # 8 unique message ids x 100
+
+    def test_cache_rewrites_after_idle_are_counted_with_their_trigger(self):
+        def at(hhmm):
+            return f"2026-12-01T{hhmm}:00.000Z"
+
+        def req(hhmm, mid, read, write):
+            return {"type": "assistant", "timestamp": at(hhmm),
+                    "message": {"id": mid, "model": "claude-opus-5-5", "content": [{"type": "text", "text": "x"}],
+                                "usage": {"input_tokens": 5, "output_tokens": 50, "cache_read_input_tokens": read,
+                                          "cache_creation_input_tokens": write,
+                                          "cache_creation": {"ephemeral_1h_input_tokens": write}}}}
+        recs = [
+            req("10:00", "a", 0, 60000),                       # session start: a write, not a rewrite
+            req("10:01", "b", 60000, 2000),
+            {"type": "user", "timestamp": at("11:40"), "message": {"role": "user", "content": "I am back"}},
+            req("11:40", "c", 0, 62000),                       # cache expired: whole context re-written
+            {"type": "user", "timestamp": at("13:00"),
+             "message": {"role": "user", "content": "<task-notification>agent done</task-notification>"}},
+            req("13:00", "d", 0, 63000),
+            req("13:01", "e", 63000, 500),
+        ]
+        path = os.path.join(self.tmp.name, "idle.jsonl")
+        with open(path, "w") as f:
+            f.write("\n".join(json.dumps(r) for r in recs))
+        a = insights.analyze_file(path, "demo", "idle", "main")
+        rw = a["cache_rewrites"]
+        self.assertEqual([r["after"] for r in rw], ["user", "agent_finished"])
+        self.assertEqual([r["tokens"] for r in rw], [62000, 63000])
+        self.assertEqual([round(r["idle_s"] / 60) for r in rw], [99, 80])
+        self.assertIn("M12_lead_cache_rewrite_share", insights.checkpoint_metrics([], [], []))
+
+    def test_effort_is_read_from_request_blobs(self):
+        recs = [{"type": "api-request-blob", "timestamp": ts(0), "message": {"output_config": {"effort": "high"}}},
+                assistant(1, "e1", [{"type": "text", "text": "x"}]),
+                {"type": "api-request-blob", "timestamp": ts(2), "message": {"output_config": {"effort": "high"}}},
+                {"type": "api-request-blob", "timestamp": ts(3), "message": {"output_config": {"effort": "low"}}}]
+        path = os.path.join(self.tmp.name, "effort.jsonl")
+        with open(path, "w") as f:
+            f.write("\n".join(json.dumps(r) for r in recs))
+        a = insights.analyze_file(path, "demo", "eff", "main")
+        self.assertEqual(insights.main_effort(a["efforts"]), "high")
+
+    def test_parallelism_counts_overlapping_agent_runs(self):
+        def run(start, end):
+            return {"session": "s", "start": f"2026-12-01T{start}:00+00:00", "end": f"2026-12-01T{end}:00+00:00"}
+        p = insights.parallelism([run("10:00", "10:30"), run("10:10", "10:20"), run("10:15", "10:40"), run("11:00", "11:10")])
+        self.assertEqual(p["s"]["max_parallel"], 3)
+        # agent-minutes: 30 + 10 + 25 + 10 = 75; minutes with 2+ running: 10:10-10:30 (20 min) counted per agent:
+        # 10:10-10:15 two agents (10), 10:15-10:20 three (15), 10:20-10:30 two (20) -> 45 of 75
+        self.assertAlmostEqual(p["s"]["parallel_share"], 45 / 75, places=3)
+
+    def test_first_pass_approval_share(self):
+        items = [{"verdicts": ["APPROVED"]}, {"verdicts": ["CHANGES REQUESTED", "APPROVED"]}, {"verdicts": []},
+                 {"verdicts": ["APPROVED", "APPROVED"]}]
+        self.assertAlmostEqual(insights.first_pass_share(items), 2 / 3, places=3)
+
+    def test_github_quality_from_prs_and_ci(self):
+        prs = [
+            {"number": 1, "title": "feat(api): add export", "mergedAt": "2026-12-10T10:00:00Z", "files": [{"path": "api/x.py"}]},
+            {"number": 2, "title": "fix(api): export crash", "mergedAt": "2026-12-12T10:00:00Z", "files": [{"path": "api/x.py"}]},
+            {"number": 3, "title": "feat(ui): page", "mergedAt": "2026-12-10T11:00:00Z", "files": [{"path": "ui/p.tsx"}]},
+            {"number": 4, "title": 'Revert "feat(ui): page"', "mergedAt": "2026-12-11T09:00:00Z", "files": [{"path": "ui/p.tsx"}]},
+            {"number": 5, "title": "docs: readme", "mergedAt": "2026-12-11T12:00:00Z", "files": [{"path": "README.md"}]},
+        ]
+        runs = [{"conclusion": "success", "createdAt": "2026-12-11T00:00:00Z"},
+                {"conclusion": "failure", "createdAt": "2026-12-11T01:00:00Z"},
+                {"conclusion": "success", "createdAt": "2026-12-11T02:00:00Z"},
+                {"conclusion": "success", "createdAt": "2026-12-11T03:00:00Z"},
+                {"conclusion": "", "createdAt": "2026-12-11T04:00:00Z"}]
+
+        def fake_gh(args, cwd):
+            if args[:2] == ["repo", "view"]:
+                return {"nameWithOwner": "o/r", "defaultBranchRef": {"name": "main"}}
+            if args[:2] == ["pr", "list"]:
+                return prs
+            if args[:2] == ["run", "list"]:
+                return runs
+            raise AssertionError(args)
+
+        q = insights.github_quality(["/p"], datetime(2026, 12, 9, tzinfo=timezone.utc), gh=fake_gh)
+        self.assertEqual(q["Q_merged_prs"], 5)
+        self.assertEqual(q["Q2_revert_share"], round(1 / 4, 3))    # #3 reverted; reverts themselves not counted
+        self.assertEqual(q["Q3_rework_share"], round(1 / 4, 3))    # #1 fixed by #2 within 7 days on the same file
+        self.assertEqual(q["Q4_main_ci_failure_share"], 0.25)       # 1 of 4 finished runs
+
+    def test_verdict_variants_are_normalized(self):
+        cases = {
+            "VERDICT: CHANGES REQUESTED": "CHANGES REQUESTED",
+            "**VERDICT: APPROVE** (security-reviewer still needed)": "APPROVED",
+            "**Verdict: REQUEST CHANGES.** One major finding": "CHANGES REQUESTED",
+            "**Verdict for 1f60fec: APPROVED.** No new blockers": "APPROVED",
+            "VERDICT: APPROVED (PR #12)": "APPROVED",
+            "VERDICT: NO-GO": "NO-GO",
+            "The tests pass; I approve of the approach.": "",
+        }
+        for text, want in cases.items():
+            self.assertEqual(insights.parse_verdict(text), want, text)
 
     def test_agent_row_verdict_cost_and_review_keys(self):
         self.assertEqual(len(self.agents), 2)

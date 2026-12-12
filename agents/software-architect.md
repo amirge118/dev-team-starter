@@ -2,6 +2,7 @@
 name: software-architect
 description: "Software architect of the dev team: designs or documents architecture, data model and access rules, API contracts, environments and ADRs from the PRD (or from existing code during adoption). Final say on technical disagreements."
 model: opus
+effort: high
 color: cyan
 skills:
   - team-playbook

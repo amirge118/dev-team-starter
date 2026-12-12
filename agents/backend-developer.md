@@ -2,6 +2,7 @@
 name: backend-developer
 description: "Backend developer of the dev team: implements one server-side issue — migrations, access rules (e.g. RLS), auth, endpoints/actions, generated types — with authorization tests, on a feature branch in its own worktree. Also fixes data/authorization bugs."
 model: sonnet
+effort: medium
 color: green
 isolation: worktree
 skills:

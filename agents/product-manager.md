@@ -2,6 +2,7 @@
 name: product-manager
 description: "Product manager of the dev team: turns an idea or scope change into a PRD, user stories with Gherkin acceptance criteria, MVP cut, milestones and the backlog in the project's tracker. First stage of the full flow; owns scope decisions."
 model: opus
+effort: high
 color: blue
 skills:
   - team-playbook

@@ -27,13 +27,15 @@ import statistics
 import subprocess
 import sys
 from collections import Counter, defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 PLUGIN = "dev-team-starter"
 IDLE_CAP_S = 300          # a gap longer than this counts as idle, not work
+REWRITE_MIN_TOKENS = 40000  # a request that re-writes at least this much of its context (more than it reads) is a cache rewrite
 SLOW_RESULT_S = 20        # Edit/Write slower than this, with no hook ask: probable native prompt
 FAST_TOOLS = {"Edit", "Write", "NotebookEdit"}
 REVIEW_TYPES = {"qa-engineer", "security-reviewer"}
+PLANNING_TYPES = {"product-manager", "software-architect", "ux-ui-designer"}
 # Price structure per token type, relative to uncached input. Measured, not assumed:
 # a least-squares fit of the user's own cost-state records matched sonnet-5-5 exactly
 # with these ratios (2026-12-09). Each run fits one scale per model from the cost-state
@@ -68,7 +70,20 @@ SECRET_PATTERNS = [
 ]
 TMP_PREFIXES = ("/tmp/", "/private/tmp/", "/var/folders/", "$TMPDIR", "${TMPDIR", "\"$TMPDIR")
 ISSUE_KEY = re.compile(r"\b(GH-\d+|T-\d+|[A-Z][A-Z0-9]{1,9}-\d+)\b|(?:\bPR\s*#?|#)(\d+)\b")
-VERDICT = re.compile(r"VERDICT:\s*\**\s*(APPROVED|CHANGES REQUESTED|BLOCKED|GO|NO-GO|NO GO)", re.I)
+VERDICT = re.compile(
+    r"VERDICT(?:\s+for\s+[^:\n]{1,40})?\s*:\s*\**\s*"
+    r"(APPROVED?|CHANGES REQUESTED|REQUEST(?:ED)? CHANGES|BLOCKED|NO-GO|NO GO|GO)\b", re.I)
+VERDICT_NORMAL = {"APPROVE": "APPROVED", "REQUEST CHANGES": "CHANGES REQUESTED",
+                  "REQUESTED CHANGES": "CHANGES REQUESTED", "NO GO": "NO-GO"}
+
+
+def parse_verdict(text: str) -> str:
+    """The review verdict in an agent's final text, normalized ("" when none)."""
+    m = VERDICT.search(text or "")
+    if not m:
+        return ""
+    v = m.group(1).upper()
+    return VERDICT_NORMAL.get(v, v)
 
 
 # ---------------------------------------------------------------- helpers
@@ -281,6 +296,108 @@ def actor_cost(tokens_by_model, rates):
     return total
 
 
+def rewrite_cost(rewrites, rates):
+    """Estimated USD of cache rewrites (the write price of the re-written context); None if a model has no price."""
+    total = 0.0
+    for r in rewrites:
+        if r["model"] not in rates:
+            return None
+        units = RATIOS["cache_create_1h"] * r["tokens_1h"] + RATIOS["cache_create_5m"] * (r["tokens"] - r["tokens_1h"])
+        total += rates[r["model"]]["per_unit"] * units
+    return total
+
+
+def main_effort(efforts):
+    """The effort level most requests used ("" when the transcript does not record it)."""
+    return efforts.most_common(1)[0][0] if efforts else ""
+
+
+def parallelism(agents):
+    """Per session: the most agent runs at once, and the share of agent time spent while another agent also ran."""
+    by_session = defaultdict(list)
+    for a in agents:
+        st, en = parse_ts(a.get("start")), parse_ts(a.get("end"))
+        if st and en and en > st:
+            by_session[a["session"]].append((st, en))
+    out = {}
+    for sess, runs in by_session.items():
+        points = sorted([(st, 1) for st, _ in runs] + [(en, -1) for _, en in runs], key=lambda x: (x[0], x[1]))
+        running, peak, overlap, prev = 0, 0, 0.0, None
+        for t, d in points:
+            if prev is not None and running >= 2:
+                overlap += running * (t - prev).total_seconds()
+            running += d
+            peak = max(peak, running)
+            prev = t
+        total = sum((en - st).total_seconds() for st, en in runs)
+        out[sess] = {"max_parallel": peak, "parallel_share": overlap / total if total else 0.0}
+    return out
+
+
+def first_pass_share(items):
+    """Share of reviewed items whose first review verdict was APPROVED."""
+    reviewed = [i for i in items if i["verdicts"]]
+    return round(sum(1 for i in reviewed if i["verdicts"][0] == "APPROVED") / len(reviewed), 3) if reviewed else None
+
+
+def gh_json(args, cwd):
+    """Run a read-only gh command in a project directory and parse its JSON (None on any failure)."""
+    try:
+        out = subprocess.run(["gh", *args], cwd=cwd, capture_output=True, text=True, timeout=60, check=True).stdout
+        return json.loads(out)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+REVERT_TITLE = re.compile(r"^\s*Revert\b", re.I)
+FIX_TITLE = re.compile(r"^\s*fix(?:\([^)]*\))?!?:", re.I)
+
+
+def github_quality(projects, since, gh=gh_json, rework_days=7):
+    """Quality after merge, from GitHub (read-only): reverted PRs, PRs followed by a fix on the same files,
+    and failing CI runs on the default branch. Missing repos or access are skipped and listed."""
+    merged_total, reverted, reworked, base, ci_done, ci_failed, skipped = 0, 0, 0, 0, 0, 0, []
+    since_s = (since or datetime(1970, 1, 1, tzinfo=timezone.utc)).strftime("%Y-%m-%d")
+    for proj in projects:
+        cwd = os.path.abspath(os.path.expanduser(proj))
+        repo = gh(["repo", "view", "--json", "nameWithOwner,defaultBranchRef"], cwd)
+        if not repo:
+            skipped.append(os.path.basename(cwd))
+            continue
+        branch = (repo.get("defaultBranchRef") or {}).get("name") or "main"
+        prs = gh(["pr", "list", "--state", "merged", "--limit", "300", "--search", f"merged:>={since_s}",
+                  "--json", "number,title,mergedAt,files"], cwd) or []
+        prs = sorted((p for p in prs if parse_ts(p.get("mergedAt"))), key=lambda p: parse_ts(p["mergedAt"]))
+        merged_total += len(prs)
+        normal = [p for p in prs if not REVERT_TITLE.search(p.get("title") or "")]
+        base += len(normal)
+        reverts = [p for p in prs if REVERT_TITLE.search(p.get("title") or "")]
+        for p in normal:
+            title, files = p.get("title") or "", {f.get("path") for f in p.get("files") or []}
+            t0 = parse_ts(p["mergedAt"])
+            if any(title in (r.get("title") or "") for r in reverts):
+                reverted += 1
+                continue
+            for q in prs:
+                tq = parse_ts(q["mergedAt"])
+                if q is not p and FIX_TITLE.search(q.get("title") or "") and t0 < tq <= t0 + timedelta(days=rework_days) \
+                        and files & {f.get("path") for f in q.get("files") or []}:
+                    reworked += 1
+                    break
+        runs = gh(["run", "list", "--branch", branch, "--event", "push", "--limit", "200",
+                   "--json", "conclusion,createdAt"], cwd) or []
+        for r in runs:
+            if parse_ts(r.get("createdAt")) and parse_ts(r["createdAt"]) >= parse_ts(since_s + "T00:00:00Z") \
+                    and r.get("conclusion") in ("success", "failure"):
+                ci_done += 1
+                ci_failed += r["conclusion"] == "failure"
+    return {"Q_merged_prs": merged_total,
+            "Q2_revert_share": round(reverted / base, 3) if base else None,
+            "Q3_rework_share": round(reworked / base, 3) if base else None,
+            "Q4_main_ci_failure_share": round(ci_failed / ci_done, 3) if ci_done else None,
+            "Q_github_skipped": skipped}
+
+
 def classify_call(name, inp):
     if name in ORCH_TOOLS:
         return "orchestrate"
@@ -353,6 +470,9 @@ def analyze_file(path, project, session_id, actor, agent_id=""):
     cost = None
     last_text = ""
     contexts = []                 # tokens in context per model request (input + cache read + cache write)
+    cache_rewrites = []           # requests that re-wrote the context after the prompt cache expired
+    last_trigger, prev_req = "user", None
+    efforts = Counter()           # effort level sent with each API request
     call_classes = Counter()
     result_text = {}              # tool_use_id -> first 600 chars, only for gh pr create/merge
 
@@ -369,7 +489,11 @@ def analyze_file(path, project, session_id, actor, agent_id=""):
             modes[rec["permissionMode"]] += 1
         msg = rec.get("message") if isinstance(rec.get("message"), dict) else {}
 
-        if rtype == "assistant":
+        if rtype == "api-request-blob":
+            eff = (msg.get("output_config") or {}).get("effort") if isinstance(msg.get("output_config"), dict) else None
+            if eff:
+                efforts[str(eff)] += 1
+        elif rtype == "assistant":
             mid = msg.get("id")
             usage = msg.get("usage")
             if usage and mid not in seen_msg:
@@ -383,7 +507,12 @@ def analyze_file(path, project, session_id, actor, agent_id=""):
                 c["cache_read"] += usage.get("cache_read_input_tokens") or 0
                 c["cache_create_1h"] += w1h
                 c["cache_create_5m"] += max(cw - w1h, 0)
+                if contexts and cw >= REWRITE_MIN_TOKENS and cw > (usage.get("cache_read_input_tokens") or 0):
+                    cache_rewrites.append({"ts": ts, "model": msg.get("model") or "?", "tokens": cw, "tokens_1h": w1h,
+                                           "idle_s": (ts - prev_req).total_seconds() if ts and prev_req else None,
+                                           "after": last_trigger})
                 contexts.append((usage.get("input_tokens") or 0) + (usage.get("cache_read_input_tokens") or 0) + cw)
+                prev_req = ts or prev_req
             for item in msg.get("content") or []:
                 if not isinstance(item, dict):
                     continue
@@ -408,6 +537,14 @@ def analyze_file(path, project, session_id, actor, agent_id=""):
             content = msg.get("content")
             if isinstance(content, str) and "[Request interrupted by user" in content:
                 interrupts.append(ts)
+            flat = content if isinstance(content, str) else " ".join(
+                str(i.get("text") or "") for i in content or [] if isinstance(i, dict) and i.get("type") == "text")
+            if "<task-notification" in flat:
+                last_trigger = "agent_finished"
+            elif isinstance(content, list) and any(isinstance(i, dict) and i.get("type") == "tool_result" for i in content):
+                last_trigger = "tool_result"
+            elif flat.strip():
+                last_trigger = "user"
             for item in content if isinstance(content, list) else []:
                 if not isinstance(item, dict):
                     continue
@@ -517,8 +654,8 @@ def analyze_file(path, project, session_id, actor, agent_id=""):
         "path": path, "project": project, "session": session_id, "actor": actor, "agent_id": agent_id,
         "first": first, "last": last, "active_s": active, "tokens": tokens, "events": events,
         "spawns": spawns, "skills": skills, "tool_calls": len(uses), "tool_errors": tool_errors,
-        "api_errors": api_errors, "compactions": compactions, "modes": modes, "cost": cost,
-        "verdict": (VERDICT.search(last_text).group(1).upper() if VERDICT.search(last_text or "") else ""),
+        "api_errors": api_errors, "compactions": compactions, "cache_rewrites": cache_rewrites, "efforts": efforts, "modes": modes, "cost": cost,
+        "verdict": parse_verdict(last_text),
         "contexts": contexts, "call_classes": call_classes, "prs_created": prs_created, "prs_merged": prs_merged,
     }
 
@@ -596,6 +733,7 @@ def summarize_session(main, subs, rates, history=()):
             "model": meta.get("model") or ",".join(a["tokens"].keys()), "model_requested": spawn.get("model_requested", ""),
             "trigger_named": bool(TRIGGER.search(desc)), "background": meta.get("requestShape") == "background",
             "worktree": bool(meta.get("worktreePath")), "start": a["first"].isoformat() if a["first"] else "",
+            "end": a["last"].isoformat() if a["last"] else "", "effort": main_effort(a["efforts"]),
             "active_min": round(a["active_s"] / 60, 1), "input": tok["input"], "output": tok["output"],
             "cache_read": tok["cache_read"], "cache_create": tok["cache_create_5m"] + tok["cache_create_1h"],
             "first_context": a["contexts"][0] if a["contexts"] else 0,
@@ -641,6 +779,8 @@ def summarize_session(main, subs, rates, history=()):
     spawn_types = Counter(short_type(s["type"]) for s in main["spawns"])
     first, last = main["first"], main["last"]
     ctx = main["contexts"]
+    rw = main["cache_rewrites"]
+    rw_cost = rewrite_cost(rw, rates)
     calls = main["call_classes"]
     sess = {
         "project": main["project"], "session": main["session"], "start": first.isoformat() if first else "",
@@ -652,6 +792,13 @@ def summarize_session(main, subs, rates, history=()):
         "api_h": round((cost.get("totalAPIDuration") or 0) / 3.6e6, 2),
         "cost_usd": round(total, 2) if total is not None else None, "cost_source": source, "has_cost": bool(cost),
         "lead_cost_usd": round(lead_cost, 2) if lead_cost is not None else None,
+        "lead_effort": main_effort(main["efforts"]),
+        "cache_rewrites": len(rw), "cache_rewrite_cost_usd": round(rw_cost, 2) if rw_cost is not None else None,
+        "rewrites_after_user": sum(1 for r in rw if r["after"] == "user"),
+        "rewrites_after_tool_result": sum(1 for r in rw if r["after"] == "tool_result"),
+        "rewrites_after_agent": sum(1 for r in rw if r["after"] == "agent_finished"),
+        "rewrite_idle_min_median": round(statistics.median(r["idle_s"] for r in rw if r["idle_s"] is not None) / 60)
+        if any(r["idle_s"] is not None for r in rw) else None,
         "agents_cost_usd": round(agents_cost, 2) if agents_cost is not None else None,
         "cost_by_model": json.dumps({m: round(v, 2) for m, v in model_cost.items()}),
         "lead_model": max(main["tokens"], key=lambda m: main["tokens"][m]["output"]) if main["tokens"] else "",
@@ -843,6 +990,18 @@ def build_report(sessions, agents, events, missing, rates, projects, since, metr
              "Investigation and hands-on calls are heuristic classes (Bash that edits files counts as hands-on); "
              "they are work an agent with a ~30k starting context could do.\n")
 
+    L.append("## 4b. Lead cache rewrites (idle over the cache lifetime)\n")
+    rows = [[s["project"], s["session"][:8], s["cache_rewrites"], money(s["cache_rewrite_cost_usd"], "estimate"),
+             share(s["cache_rewrite_cost_usd"] or 0, s["lead_cost_usd"] or 0), s["rewrites_after_user"],
+             s["rewrites_after_tool_result"], s["rewrites_after_agent"], s["rewrite_idle_min_median"] or "-"]
+            for s in sorted(plugin, key=lambda s: s["start"]) if s["cache_rewrites"]]
+    L.append(table(["project", "session", "rewrites", "rewrite cost", "of lead cost", "after user returned",
+                    "after a long tool call or prompt", "after an agent finished", "median idle min"], rows)
+             if rows else "No cache rewrites.\n")
+    L.append("\nThe prompt cache lives at most an hour from its last use. The first lead request after a longer pause "
+             "re-writes the whole context at the cache-write price (40x a cache read). A fresh session writes only its "
+             "start context; a keep-alive within the hour costs one cache read.\n")
+
     # 5. agents
     L.append("## 5. Agents: runs, time and cost (estimated from their tokens)\n")
     by_type = defaultdict(list)
@@ -857,12 +1016,14 @@ def build_report(sessions, agents, events, missing, rates, projects, since, metr
         mins, costs = [a["active_min"] for a in rs], known(rs)
         verdicts = Counter(a["verdict"] for a in rs if a["verdict"])
         models = Counter(a["model"] for a in rs)
+        efforts = Counter(a["effort"] or "?" for a in rs)
         rows.append([t, len(rs), total_of([a["est_cost_usd"] for a in rs]),
                      f"${statistics.median(costs):.2f}" if costs else "n/a", ", ".join(f"{m} {n}" for m, n in models.most_common()),
+                     ", ".join(f"{e} {n}" for e, n in efforts.most_common()),
                      f"{statistics.median([a['first_context'] for a in rs]) // 1000:.0f}k",
                      f"{statistics.median(mins):.0f}", f"{pct(mins, 0.9):.0f}", sum(a["tool_errors"] for a in rs),
                      sum(a["hook_asks"] for a in rs), ", ".join(f"{k} {v}" for k, v in verdicts.most_common()) or "-"])
-    L.append(table(["agent type", "runs", "cost", "median cost/run", "models", "starting context", "median active min",
+    L.append(table(["agent type", "runs", "cost", "median cost/run", "models", "effort", "starting context", "median active min",
                     "p90 active min", "failed tool calls", "approval prompts", "verdicts"], rows))
     L.append("\n*failed tool calls* include ordinary non-zero exits (a failing test, `grep` with no match).\n")
 
@@ -929,7 +1090,7 @@ METRIC_DIRECTION = {
     "M5_harness_blocks_per_session": "down", "agents_waiting_permission_per_session": "down",
     "interrupts_per_session": "down", "M6_cost_per_session": "down", "M6_lead_share": "down",
     "M7_review_runs_per_merged_item": "down", "M8_lead_requests_over_250k_share": "down",
-    "M8_lead_context_median": "down", "M8_lead_requests_per_session": "down", "M9_lead_orchestrate_share": "up",
+    "M8_lead_context_median": "down", "M8_lead_requests_per_session": "down", "M9_lead_orchestrate_share": "up", "M14_agent_time_in_parallel_share": "up", "Q1_first_pass_approval_share": "up", "Q2_revert_share": "down", "Q3_rework_share": "down", "Q4_main_ci_failure_share": "down", "M12_lead_cache_rewrite_share": "down", "M12_lead_cache_rewrites_per_session": "down",
     "M10_agent_cost_per_merged_item_median": "down", "M10_all_in_cost_per_merged_item": "down",
     "M11_security_trigger_named_share": "up", "M11_security_opus_share": "down",
     "M11_security_runs_per_merged_item": "down",
@@ -944,7 +1105,9 @@ def checkpoint_metrics(sessions, agents, events):
     n = len(ps)
     asks = [e for e in events if e["kind"] == "hook_ask" and e["session"] in ids]
     ags = [a for a in agents if a["session"] in ids8]
-    merged = [i for i in item_rows(ps, ags) if i["merged"]]
+    items = item_rows(ps, ags)
+    merged = [i for i in items if i["merged"]]
+    par = parallelism(ags)
     team = [s for s in ps if s["agent_spawns"] and s["lead_cost_usd"] is not None and s["agents_cost_usd"] is not None]
     lead, agc = sum(s["lead_cost_usd"] for s in team), sum(s["agents_cost_usd"] for s in team)
     reqs, big = sum(s["requests_main"] for s in ps), sum(s["large_ctx_requests"] for s in ps)
@@ -980,6 +1143,14 @@ def checkpoint_metrics(sessions, agents, events):
         "M8_lead_context_median": int(statistics.median([s["ctx_median"] for s in ps])) if ps else None,
         "M8_lead_requests_per_session": per(reqs),
         "M9_lead_orchestrate_share": ratio(sum(s["calls_orchestrate"] for s in ps), calls),
+        "M12_lead_cache_rewrite_share": ratio(sum(s["cache_rewrite_cost_usd"] or 0 for s in ps),
+                                              sum(s["lead_cost_usd"] or 0 for s in ps)),
+        "M12_lead_cache_rewrites_per_session": per(sum(s["cache_rewrites"] for s in ps)),
+        "M13_planning_cost_share": ratio(sum(a["est_cost_usd"] or 0 for a in ags if a["type"] in PLANNING_TYPES), sum(costs)),
+        "M13_planning_runs": sum(1 for a in ags if a["type"] in PLANNING_TYPES),
+        "M14_max_parallel_agents_median": statistics.median(v["max_parallel"] for v in par.values()) if par else None,
+        "M14_agent_time_in_parallel_share": ratio(sum(v["parallel_share"] for v in par.values()), len(par)),
+        "Q1_first_pass_approval_share": first_pass_share(items),
         "M10_agent_cost_per_merged_item_median": round(statistics.median(known_item_costs), 2) if known_item_costs else None,
         "M10_all_in_cost_per_merged_item": round(sum(costs) / len(merged), 2) if merged and costs else None,
         "M11_security_runs": len(sec),
@@ -1071,6 +1242,8 @@ def main(argv=None):
     ap.add_argument("--lead-model", help="keep only sessions whose lead (main) model contains this text, e.g. sonnet or opus")
     ap.add_argument("--plugin-repo", default=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
                     help="plugin git repo, to show the plugin version each session started with (default: this repo)")
+    ap.add_argument("--github", action="store_true",
+                    help="add quality after merge from GitHub (read-only gh calls: reverts, fix PRs, CI on the default branch)")
     args = ap.parse_args(argv)
     since = datetime.strptime(args.since, "%Y-%m-%d").replace(tzinfo=timezone.utc) if args.since else None
     out = args.out or os.path.expanduser("~/.dev-team-insights/" + datetime.now().strftime("%Y%m%d-%H%M%S"))
@@ -1092,6 +1265,8 @@ def main(argv=None):
         with open(args.baseline, encoding="utf-8") as fh:
             baseline = json.load(fh)
     metrics = checkpoint_metrics(sessions, agents, events)
+    if args.github:
+        metrics.update(github_quality(args.project, lo or since))
     report = build_report(sessions, agents, events, missing, rates, args.project, since, metrics, baseline, window)
     write_outputs(out, sessions, agents, events, report)
     with open(os.path.join(out, "metrics.json"), "w", encoding="utf-8") as fh:

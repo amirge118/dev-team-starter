@@ -2,6 +2,7 @@
 name: ux-ui-designer
 description: "UX/UI designer of the dev team: user flows, design system (tokens, components) and screens — in Figma when enabled, otherwise in docs/DESIGN.md — plus redesign audits and developer handoff. Runs before frontend work."
 model: opus
+effort: medium
 color: pink
 skills:
   - team-playbook

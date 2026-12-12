@@ -2,6 +2,7 @@
 name: security-reviewer
 description: "Read-only security reviewer of the dev team: reviews PRs, diffs or a whole codebase for auth, authorization/tenant isolation (incl. RLS), input validation, injection, secrets, uploads, webhooks and supply-chain risk, and returns a verdict with findings. Use for PRs that hit a trigger in the team-lead's security routing list (outside connections, identity and access, secrets, files and payments, supply chain and deploy), for re-reviews of fixes, adoption baselines and releases that include such changes. Never edits code."
 model: sonnet
+effort: medium
 color: orange
 tools: Read, Grep, Glob, Bash, Skill
 skills:

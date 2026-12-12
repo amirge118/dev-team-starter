@@ -19,11 +19,11 @@ aggregated numbers into `docs/findings/`.
 
 | File | Content |
 |---|---|
-| `report.md` | Read this first: summary, overview, approval prompts, blockers, lead efficiency, agents, security routing, work items, sessions (with plugin version), cost model, data gaps |
+| `report.md` | Read this first: summary, overview, approval prompts, blockers, lead efficiency, lead cache rewrites (4b), agents, security routing, work items, sessions (with plugin version), cost model, data gaps |
 | `events.jsonl` | One row per friction event: hook ask/deny, rejection, built-in denial, harness block, agent waiting for permission, interrupt, question to the user |
 | `sessions.csv` | One row per session: cost, active/API time, approvals by source, agent runs |
 | `agents.csv` | One row per subagent run: type, model, tokens, estimated cost, verdict, item key |
-| `metrics.json` | The improvement plan's metrics (M1–M11) for the selected sessions; pass an earlier one as `--baseline` to get a now / baseline / change table in report section 0b |
+| `metrics.json` | The improvement plan's metrics (M1–M12) for the selected sessions; pass an earlier one as `--baseline` to get a now / baseline / change table in report section 0b |
 
 ## How numbers are derived
 - **Cost**: Claude Code's own `cost-state` record (API list-price equivalent; it includes subagents). It is a
@@ -45,3 +45,6 @@ aggregated numbers into `docs/findings/`.
 - Native permission prompts that were approved leave no record.
 - Sessions without a `cost-state` record show cost as n/a.
 - Quality outcomes (defects, reverts) are not in transcripts; see `docs/IMPROVEMENT_PLAN.md` T3.
+
+## Quality after merge (`--github`)
+`--github` adds Q2 (reverted PRs), Q3 (PRs followed within 7 days by a `fix` PR touching the same files) and Q4 (failing CI runs on the default branch) from read-only `gh` calls in each project directory. It uses `gh`'s active account, or `GH_TOKEN` when set (for repositories only another account can read). Projects whose repository cannot be read are listed in `Q_github_skipped`.

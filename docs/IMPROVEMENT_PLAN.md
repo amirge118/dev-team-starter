@@ -33,6 +33,13 @@ more parallel work today means more agents stopped on prompts.
 | M9 Lead call mix: orchestration share | 8%–63% per session | up |
 | M10 Agent cost per merged item (median) | $1.57 (21 items) | down, without more reverts |
 | M11 Security reviews with a named trigger; share on opus | 0 / 18; 18 / 18 | all named; opus only for high-risk |
+| M12 Lead cache rewrites: share of lead cost; per session | 39%; 2.3 (2026-12-10 to 12-12) | down |
+| M13 Planning agents (PM, architect, designer): share of total cost; runs | 22%; 10 (2026-12-10 to 12-12) | down per milestone, without more rework (Q3) |
+| M14 Parallelism: median max agents at once; agent time in parallel | 4; 75% | up only while Q1–Q4 hold |
+| Q1 First-pass approval: reviewed items whose first verdict is APPROVED | 67% | up |
+| Q2 Reverted PRs (GitHub, `--github`) | 0 of 48 merged | down |
+| Q3 Rework: PRs followed within 7 days by a `fix` PR on the same files | 14.6% | down |
+| Q4 Failing CI runs on the default branch after merge | 4.2% | down |
 
 ## Applied 2026-12-09
 
@@ -48,6 +55,13 @@ more parallel work today means more agents stopped on prompts.
 
 | P10 | Planning: slice first, then widen. New playbook `references/planning.md` (slice / widen / foundation / hardening, when to go vertical or horizontal, milestone card); PM, architect, `project-adopt` and team-lead follow it; a sprint serves one milestone | Friction log 2026-12-10 (planning) | Eval `roadmap-slices` (not run yet, billed); next roadmap the PM writes: every milestone has a card, M1 is a walking skeleton, no unexplained horizontal bucket |
 | P11 | Stage summary: fixed 7-part message to the user at every gate, sprint end, milestone close and round end (`references/status-template.md`) | Friction log 2026-12-10 (summaries) | User feedback on the next summaries; friction rows in area `summaries` stop |
+| P12 | Her and jobOps: push, PR and squash-merge after green CI and reviews pre-approved (2026-12-12, user decision); production steps still ask | 60 of 125 prompts in two days | M1 plugin prompts per session |
+| P13 | team-lead cache rules: fresh session after an hour idle or at round end; Paseo heartbeat keep-alive (every 30 min, max 6) while waiting mid-round; none per small task (plugin 1.5.0) | `docs/findings/2026-12-12-two-day-analysis.md` | M12 |
+| P14 | QA: first line `VERDICT: APPROVED` / `VERDICT: CHANGES REQUESTED` (plugin 1.5.0) | 26 of 40 QA verdicts unreadable | verdict coverage in report section 5 |
+| P15 | Planning briefs scoped to the next milestone (plugin 1.5.0) | planning runs $2.50–6, one $20 | cost per planning run |
+| P16 | team-lead: implementation briefs carry likely files, exact verification commands and the acceptance check; read-only lookups go to `Explore` on haiku (plugin 1.5.0) | backend median 55 tool calls, 5 failed; Explore on opus $0.57 a run | backend tool calls and failures per run; lookup cost |
+| P17 | Effort per agent: `high` for architect and PM, `medium` for the rest; per-call `high` for high-risk reviews and risky implementation, `low` for re-reviews and lookups; planning hybrid (one full pass, then a delta per milestone); up to 4 developer agents at once (plugin 1.5.0) | effort was `medium` for every run; planning 22% of cost; 14.6% rework | effort column in report section 5, M13, M14, Q1–Q4 |
+| T11 | Done: effort per run, M13 planning, M14 parallelism, Q1 first-pass approval, `--github` quality (Q2 reverts, Q3 rework, Q4 CI on the default branch) | quality was measured only before merge |
 | T9 | Friction log: the team-lead records the user's complaints in each project's `docs/FRICTION.md`; rolled up in `docs/FRICTION_LOG.md` at each checkpoint | User request 2026-12-10 | Collected at every checkpoint |
 
 Re-measure after a week of real use: `python3 -I tools/insights/insights.py ... --since 2026-12-10`, then compare with the baseline and record the result in `docs/findings/`.
@@ -75,6 +89,8 @@ Re-measure after a week of real use: `python3 -I tools/insights/insights.py ... 
 | T6 | Done: lead efficiency per session (requests, context, call mix) | M8, M9 |
 | T7 | Done: work items (agent runs per issue/PR, merged, cost, hours to merge) | M10 |
 | T8 | Done: security routing compliance (trigger named, model) | M11 |
+| T10 | Done 2026-12-12: lead cache rewrites per session (report 4b) and M12 (rewrite cost share of the lead, rewrites per session); QA verdicts in any common wording are normalized | 39% of lead cost was cache rewrites; 26 of 40 QA verdicts were unreadable |
+| E2 | Lead on Sonnet: run the lead with `/model sonnet` for at least 3 rounds in one project, then compare with `--lead-model sonnet` vs `--lead-model opus`: lead cost per merged item, review rounds, CHANGES REQUESTED share, reverts. Effort is already `medium` everywhere (`CLAUDE_EFFORT=medium` overrides agent `effort`), so effort is not a lever without changing that variable | Lead is 42% of cost; Sonnet is half the price per token |
 | E1 | Agent model experiment: run the same kind of item (e.g. backend-developer) on `opus` for a few rounds and compare requests, output tokens, tool errors, review rounds and cost per merged item with `sonnet` | The Opus vs Sonnet estimate assumes equal tokens; no same-task data yet |
 | T5 | Only if T1–T4 leave gaps: a local event log via a plugin hook (e.g. permission requests) | native prompts are invisible today |
 
