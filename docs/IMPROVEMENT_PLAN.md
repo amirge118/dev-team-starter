@@ -2,6 +2,15 @@
 
 Status: P1–P4 and P8 applied on 2026-12-09 (plugin 1.2.0); P9 and tracking T1, T4, T6–T8 applied the same day (plugin 1.3.0, insights v2). P10, P11 and the friction log applied on 2026-12-10 (plugin 1.4.0), at the user's request inside the checkpoint window. Next: the checkpoint on 2026-12-12, see `docs/CHECKPOINT_2026-12-12.md` (baseline: `docs/findings/2026-12-09-baseline-metrics.json`); then P5 and P7 as it decides.
 
+## Next checkpoint: milestones and planning (added 2026-12-12, user request)
+Check in every project that planned after plugin 1.4.0 (jobOps T-35/T-56 roadmap, Her, any new project):
+1. **Roadmap shape** (`docs/ROADMAP.md` or the backlog): every milestone has the card from `skills/team-playbook/references/planning.md` (kind, stands when, demo, builds on, in, out on purpose, exit criteria, items); M1 is a walking skeleton; horizontal milestones name the slice they unblock or protect; no "Foundations: A, B and C" buckets; each sprint serves one milestone.
+2. **Planning cost** (P17 hybrid): planning runs per milestone and their cost (report section 5 and 7, M13); a full pass happens once and later runs are short deltas. Compare M13 (baseline 22%) per milestone.
+3. **Quality guard:** Q3 rework (baseline 14.6%) and Q1 first-pass approval (67%) did not get worse; run with `--github`.
+4. **Stage summaries:** gate and sprint summaries use the seven parts (`references/status-template.md`).
+5. **Friction:** open rows in area `planning` or `summaries` in each project's `docs/FRICTION.md`.
+Command: `GH_TOKEN=$(gh auth token --user amirge118) python3 -I -B tools/insights/insights.py --project ... --started-since 2026-12-12 --github --baseline docs/findings/2026-12-09-baseline-metrics.json`. Record the result in `docs/findings/<date>-checkpoint.md`.
+
 ## Goal
 Improve the plugin from measured evidence, not impressions. The user's priorities, in order:
 1. Fewer approval prompts that add no protection.
