@@ -23,6 +23,7 @@ A generic AI software team for Claude Code. Each project tailors it through one 
 | Agents | `product-manager`, `software-architect`, `ux-ui-designer` | Planning and design (`opus`) |
 | Agents | `frontend-developer`, `backend-developer`, `qa-engineer` | Build and test (`sonnet`, each in its own git worktree) |
 | Agent | `security-reviewer` | Read-only security review, only for PRs that cross a trust boundary (`sonnet`; the lead escalates to `opus` for auth, access-rule and baseline reviews; tools limited to Read/Grep/Glob/Bash) |
+| Agent | `scout` | Cheap read-only lookups for the team-lead (Haiku, low effort, no CLAUDE.md): one question, a short answer with file paths |
 | Agent | `devops-engineer` | Repo, CI/CD, environments, releases (`sonnet`) |
 | Hooks | `hooks/hooks.json` | Safety guard, secret scan on commit, config-drift report at session start |
 | Tools | `tools/insights/` | Reads the Claude Code transcripts of projects that use the plugin: approval prompts, blockers, time and cost per session and agent (see `docs/IMPROVEMENT_PLAN.md`) |
