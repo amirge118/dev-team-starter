@@ -9,6 +9,7 @@ Check in every project that planned after plugin 1.4.0 (jobOps T-35/T-56 roadmap
 3. **Quality guard:** Q3 rework (baseline 14.6%) and Q1 first-pass approval (67%) did not get worse; run with `--github`.
 4. **Stage summaries:** gate and sprint summaries use the seven parts (`references/status-template.md`).
 5. **Friction:** open rows in area `planning` or `summaries` in each project's `docs/FRICTION.md`.
+6. **E2 lead on Sonnet (jobOps):** run once with `--lead-model sonnet` and once with `--lead-model opus` (same `--started-since`), and compare lead cost per merged item, Q1, Q3, M7 and the user's friction rows. Stop the trial early if Q3 rises or the friction log records lead mistakes.
 Command: `GH_TOKEN=$(gh auth token --user amirge118) python3 -I -B tools/insights/insights.py --project ... --started-since 2026-12-12 --github --baseline docs/findings/2026-12-09-baseline-metrics.json`. Record the result in `docs/findings/<date>-checkpoint.md`.
 
 ## Goal
@@ -71,6 +72,7 @@ more parallel work today means more agents stopped on prompts.
 | P16 | team-lead: implementation briefs carry likely files, exact verification commands and the acceptance check; read-only lookups go to `Explore` on haiku (plugin 1.5.0) | backend median 55 tool calls, 5 failed; Explore on opus $0.57 a run | backend tool calls and failures per run; lookup cost |
 | P17 | Effort per agent: `high` for architect and PM, `medium` for the rest; per-call `high` for high-risk reviews and risky implementation, `low` for re-reviews and lookups; planning hybrid (one full pass, then a delta per milestone); up to 4 developer agents at once (plugin 1.5.0) | effort was `medium` for every run; planning 22% of cost; 14.6% rework | effort column in report section 5, M13, M14, Q1–Q4 |
 | T11 | Done: effort per run, M13 planning, M14 parallelism, Q1 first-pass approval, `--github` quality (Q2 reverts, Q3 rework, Q4 CI on the default branch) | quality was measured only before merge |
+| P18 | team-lead (plugin 1.6.0): one batched state check per round; CI waited for with one background `gh pr checks --watch` per PR (auto-merge is unsafe without required checks, which private free-plan repos cannot have); release verification delegated to devops-engineer; keep-alive by default whenever the lead waits mid-round | `docs/findings/2026-12-14-lead-review.md`: 46 CI polling calls, ~40 production checks, ~87 file reads by the lead, heartbeat used once in 10 sessions | lead Bash calls per session, M8, M12 |
 | T9 | Friction log: the team-lead records the user's complaints in each project's `docs/FRICTION.md`; rolled up in `docs/FRICTION_LOG.md` at each checkpoint | User request 2026-12-10 | Collected at every checkpoint |
 
 Re-measure after a week of real use: `python3 -I tools/insights/insights.py ... --since 2026-12-10`, then compare with the baseline and record the result in `docs/findings/`.
@@ -99,7 +101,7 @@ Re-measure after a week of real use: `python3 -I tools/insights/insights.py ... 
 | T7 | Done: work items (agent runs per issue/PR, merged, cost, hours to merge) | M10 |
 | T8 | Done: security routing compliance (trigger named, model) | M11 |
 | T10 | Done 2026-12-12: lead cache rewrites per session (report 4b) and M12 (rewrite cost share of the lead, rewrites per session); QA verdicts in any common wording are normalized | 39% of lead cost was cache rewrites; 26 of 40 QA verdicts were unreadable |
-| E2 | Lead on Sonnet: run the lead with `/model sonnet` for at least 3 rounds in one project, then compare with `--lead-model sonnet` vs `--lead-model opus`: lead cost per merged item, review rounds, CHANGES REQUESTED share, reverts. Effort is already `medium` everywhere (`CLAUDE_EFFORT=medium` overrides agent `effort`), so effort is not a lever without changing that variable | Lead is 42% of cost; Sonnet is half the price per token |
+| E2 | **Started 2026-12-14 in jobOps** (`.claude/settings.local.json` `model: sonnet`, local; backup `/private/tmp/jobops-settings.local.json.bak-20261214`; in Paseo pick Sonnet when starting the session). Lead on Sonnet: run the lead with `/model sonnet` for at least 3 rounds in one project, then compare with `--lead-model sonnet` vs `--lead-model opus`: lead cost per merged item, review rounds, CHANGES REQUESTED share, reverts. Effort is already `medium` everywhere (`CLAUDE_EFFORT=medium` overrides agent `effort`), so effort is not a lever without changing that variable | Lead is 42% of cost; Sonnet is half the price per token |
 | E1 | Agent model experiment: run the same kind of item (e.g. backend-developer) on `opus` for a few rounds and compare requests, output tokens, tool errors, review rounds and cost per merged item with `sonnet` | The Opus vs Sonnet estimate assumes equal tokens; no same-task data yet |
 | T5 | Only if T1–T4 leave gaps: a local event log via a plugin hook (e.g. permission requests) | native prompts are invisible today |
 
