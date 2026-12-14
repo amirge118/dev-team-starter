@@ -273,6 +273,21 @@ class CollectTests(Fixture):
         self.assertEqual(q["Q3_rework_share"], round(1 / 4, 3))    # #1 fixed by #2 within 7 days on the same file
         self.assertEqual(q["Q4_main_ci_failure_share"], 0.25)       # 1 of 4 finished runs
 
+    def test_rework_ignores_docs_tests_and_hub_files(self):
+        def pr(n, title, day, files):
+            return {"number": n, "title": title, "mergedAt": f"2026-12-1{day}T10:00:00Z", "files": [{"path": f} for f in files]}
+        prs = [pr(1, "feat(T-1): a", 0, ["docs/BACKLOG.md", "tests/e2e/smoke.e2e.mjs", "web/styles.css", "web/a.js"]),
+               pr(2, "feat(T-2): b", 0, ["docs/BACKLOG.md", "web/styles.css", "web/b.js"]),
+               pr(3, "feat(T-3): c", 0, ["web/styles.css", "web/c.js"]),
+               pr(4, "fix(T-9): other", 1, ["docs/BACKLOG.md", "tests/e2e/smoke.e2e.mjs", "web/styles.css", "web/d.js"]),
+               pr(5, "fix(T-2): b again", 2, ["web/b.js"])]
+
+        def fake_gh(args, cwd):
+            return {"nameWithOwner": "o/r", "defaultBranchRef": {"name": "main"}} if args[0] == "repo" else (prs if args[0] == "pr" else [])
+        q = insights.github_quality(["/p"], datetime(2026, 12, 9, tzinfo=timezone.utc), gh=fake_gh)
+        # only #2 is reworked (#5 fixes its own file); shared docs, tests and styles.css (4 PRs) do not count
+        self.assertEqual(q["Q3_rework_share"], round(1 / 5, 3))
+
     def test_verdict_variants_are_normalized(self):
         cases = {
             "VERDICT: CHANGES REQUESTED": "CHANGES REQUESTED",

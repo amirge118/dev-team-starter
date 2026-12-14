@@ -47,7 +47,7 @@ more parallel work today means more agents stopped on prompts.
 | M14 Parallelism: median max agents at once; agent time in parallel | 4; 75% | up only while Q1–Q4 hold |
 | Q1 First-pass approval: reviewed items whose first verdict is APPROVED | 67% | up |
 | Q2 Reverted PRs (GitHub, `--github`) | 0 of 48 merged | down |
-| Q3 Rework: PRs followed within 7 days by a `fix` PR on the same files | 14.6% | down |
+| Q3 Rework: PRs followed within 7 days by a `fix` PR on the same code files (docs, tests and files changed by 4+ PRs ignored) | 18% (2026-12-12 to 14; the earlier 14.6% used the old rule) | down |
 | Q4 Failing CI runs on the default branch after merge | 4.2% | down |
 
 ## Applied 2026-12-09

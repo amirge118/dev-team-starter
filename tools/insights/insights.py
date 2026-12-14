@@ -350,6 +350,16 @@ def gh_json(args, cwd):
 
 
 REVERT_TITLE = re.compile(r"^\s*Revert\b", re.I)
+NOT_CODE = re.compile(r"(?:^|/)(?:docs?|tests?|e2e|__tests__)/|\.(?:md|txt|lock)$|(?:^|/)[^/]*\.(?:test|spec|e2e)\.[^/]+$", re.I)
+HUB_FILE_MIN_PRS = 4      # a code file changed by this many merged PRs in the window is shared, not evidence of rework
+
+
+def rework_files(pr, hubs):
+    """Code files of a PR that can show rework: not docs or tests, not shared hub files."""
+    return {f.get("path") for f in pr.get("files") or []
+            if f.get("path") and not NOT_CODE.search(f["path"]) and f["path"] not in hubs}
+
+
 FIX_TITLE = re.compile(r"^\s*fix(?:\([^)]*\))?!?:", re.I)
 
 
@@ -372,8 +382,10 @@ def github_quality(projects, since, gh=gh_json, rework_days=7):
         normal = [p for p in prs if not REVERT_TITLE.search(p.get("title") or "")]
         base += len(normal)
         reverts = [p for p in prs if REVERT_TITLE.search(p.get("title") or "")]
+        touches = Counter(f.get("path") for p in prs for f in p.get("files") or [])
+        hubs = {f for f, n in touches.items() if n >= HUB_FILE_MIN_PRS}
         for p in normal:
-            title, files = p.get("title") or "", {f.get("path") for f in p.get("files") or []}
+            title, files = p.get("title") or "", rework_files(p, hubs)
             t0 = parse_ts(p["mergedAt"])
             if any(title in (r.get("title") or "") for r in reverts):
                 reverted += 1
@@ -381,7 +393,7 @@ def github_quality(projects, since, gh=gh_json, rework_days=7):
             for q in prs:
                 tq = parse_ts(q["mergedAt"])
                 if q is not p and FIX_TITLE.search(q.get("title") or "") and t0 < tq <= t0 + timedelta(days=rework_days) \
-                        and files & {f.get("path") for f in q.get("files") or []}:
+                        and files & rework_files(q, hubs):
                     reworked += 1
                     break
         runs = gh(["run", "list", "--branch", branch, "--event", "push", "--limit", "200",
