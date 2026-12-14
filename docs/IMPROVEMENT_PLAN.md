@@ -1,12 +1,12 @@
 # Improvement plan: evidence first, one change at a time
 
-Status: P1–P4 and P8 applied on 2026-12-09 (plugin 1.2.0); P9 and tracking T1, T4, T6–T8 applied the same day (plugin 1.3.0, insights v2). P10, P11 and the friction log applied on 2026-12-10 (plugin 1.4.0), at the user's request inside the checkpoint window. Next: the checkpoint on 2026-12-12, see `docs/CHECKPOINT_2026-12-12.md` (baseline: `docs/findings/2026-12-09-baseline-metrics.json`); then P5 and P7 as it decides.
+Status (2026-12-14): plugin 1.7.0. Applied: P1–P4, P8 (1.2.0); P9 (1.3.0); P10, P11, friction log (1.4.0); P12–P17 (1.5.0); P18 (1.6.0); P19 scout (1.7.0). Running: E2 lead on Sonnet in jobOps. Next: the checkpoint below; open candidates P5, P7, E1; deferred backlog B1–B3.
 
 ## Next checkpoint: milestones and planning (added 2026-12-12, user request)
 Check in every project that planned after plugin 1.4.0 (jobOps T-35/T-56 roadmap, Her, any new project):
 1. **Roadmap shape** (`docs/ROADMAP.md` or the backlog): every milestone has the card from `skills/team-playbook/references/planning.md` (kind, stands when, demo, builds on, in, out on purpose, exit criteria, items); M1 is a walking skeleton; horizontal milestones name the slice they unblock or protect; no "Foundations: A, B and C" buckets; each sprint serves one milestone.
 2. **Planning cost** (P17 hybrid): planning runs per milestone and their cost (report section 5 and 7, M13); a full pass happens once and later runs are short deltas. Compare M13 (baseline 22%) per milestone.
-3. **Quality guard:** Q3 rework (baseline 14.6%) and Q1 first-pass approval (67%) did not get worse; run with `--github`.
+3. **Quality guard:** Q3 rework (baseline 18%, corrected rule) and Q1 first-pass approval (67%) did not get worse; run with `--github`.
 4. **Stage summaries:** gate and sprint summaries use the seven parts (`references/status-template.md`).
 5. **Friction:** open rows in area `planning` or `summaries` in each project's `docs/FRICTION.md`.
 6. **E2 lead on Sonnet (jobOps):** run once with `--lead-model sonnet` and once with `--lead-model opus` (same `--started-since`), and compare lead cost per merged item, Q1, Q3, M7 and the user's friction rows. Stop the trial early if Q3 rises or the friction log records lead mistakes.
@@ -51,7 +51,7 @@ more parallel work today means more agents stopped on prompts.
 | Q3 Rework: PRs followed within 7 days by a `fix` PR on the same code files (docs, tests and files changed by 4+ PRs ignored) | 18% (2026-12-12 to 14; the earlier 14.6% used the old rule) | down |
 | Q4 Failing CI runs on the default branch after merge | 4.2% | down |
 
-## Applied 2026-12-09
+## Applied (2026-12-09 to 2026-12-14)
 
 | ID | What changed | Replay / check | Re-measure |
 |---|---|---|---|
@@ -96,7 +96,7 @@ Re-measure after a week of real use: `python3 -I tools/insights/insights.py ... 
 |---|---|---|
 | T1 | Done: `cost-state` is a snapshot (missing or stale); the tool estimates the rest from tokens at fitted prices | — |
 | T2 | In the tool, flag plugin-guard prompts that match only inside heredoc/quoted text (re-run the guard's rules) | measures M4 automatically |
-| T3 | Join with GitHub data: PRs merged, reverted, CI failing after merge, review rounds per PR | quality outcomes are missing |
+| T3 | Done as T11 (`--github`): reverts, fix PRs on the same code files, CI failing on the default branch | — |
 | T4 | Done: plugin version per session from the plugin's git history at the session start | — |
 | T6 | Done: lead efficiency per session (requests, context, call mix) | M8, M9 |
 | T7 | Done: work items (agent runs per issue/PR, merged, cost, hours to merge) | M10 |
@@ -114,6 +114,6 @@ Re-measure after a week of real use: `python3 -I tools/insights/insights.py ... 
 | B3 (2026-12-14) | Claude Code status line with context size and minutes since the last request, so the user knows when to open a fresh session | 21% of lead cost was cache rewrites after the user returned | User setting, not plugin |
 
 ## Decisions needed from the user
-- Which of P1–P7 to do first (recommendation: P2 and P4 inside the plugin; P1 is your global hook).
-- P3: which Git operations to pre-approve, per project.
-- Whether to commit `tools/insights/` and these docs.
+- E2: after at least 3 Sonnet-lead rounds in jobOps, keep Sonnet or return to Opus (judge by lead cost per merged item, Q1, Q3 and friction rows).
+- Open candidates: P5 (agents hand prompt-triggering steps back to the lead), P7 (precision of security CHANGES REQUESTED), E1 (agents on Opus).
+- Backlog B1–B3 when you choose to pick them up.
