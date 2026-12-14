@@ -106,6 +106,13 @@ Re-measure after a week of real use: `python3 -I tools/insights/insights.py ... 
 | E1 | Agent model experiment: run the same kind of item (e.g. backend-developer) on `opus` for a few rounds and compare requests, output tokens, tool errors, review rounds and cost per merged item with `sonnet` | The Opus vs Sonnet estimate assumes equal tokens; no same-task data yet |
 | T5 | Only if T1–T4 leave gaps: a local event log via a plugin hook (e.g. permission requests) | native prompts are invisible today |
 
+## Backlog (deferred by the user)
+| ID | Task | Evidence | Notes |
+|---|---|---|---|
+| B1 (2026-12-14) | Generic release convention: `commands.release` and `commands.release_verify` in the project config; devops-engineer writes both scripts once per project that releases; the lead runs a release as one command (one approval) and verifies with one command that returns a pass/fail table; `project-setup` asks for both fields | jobOps 2026-12-12 to 14: 22 production approval prompts on release steps, ~40 release checks by the lead | Content differs per project (jobOps: pull, `npm ci`, launchd restarts; Her: deploy to `agent-lab`; gerson: no release); only the convention is generic |
+| B2 (2026-12-14) | Split work into parallel lead sessions per independent stream (3+ items each, no shared code files; one lead owns releases; per-stream section in `docs/STATUS.md`) | `docs/BACKLOG.md` changed in 12 of 37 jobOps PRs; each lead starts at 58k context | Discussed, not decided |
+| B3 (2026-12-14) | Claude Code status line with context size and minutes since the last request, so the user knows when to open a fresh session | 21% of lead cost was cache rewrites after the user returned | User setting, not plugin |
+
 ## Decisions needed from the user
 - Which of P1–P7 to do first (recommendation: P2 and P4 inside the plugin; P1 is your global hook).
 - P3: which Git operations to pre-approve, per project.
