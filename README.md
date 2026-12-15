@@ -58,9 +58,12 @@ A generic AI software team for Claude Code. Each project tailors it through one 
 Agents do the specialist work in their own context; a subagent cannot start other agents. The skills are the parts that must run in the main session: orchestration (`team-lead`, `team-lite`), onboarding (`project-setup`, `project-adopt`) and the read-only report (`team-status`). `team-playbook` is preloaded into every agent so shared rules are written once. Where you already have skills such as `develop-with-tests`, `rules-gate`, `testing-strategy` or `review-secure-backend-change`, the agents use them instead of their own fallback procedure (playbook section 3a).
 
 ## Hooks
-- **PreToolUse guard** (`hooks/scripts/guard.py`): **asks** before production and destructive actions, and **denies** commits that contain likely secrets or `.env` files.
+- **PreToolUse guard** (`hooks/scripts/guard.py`): **asks** before production and destructive actions, and **denies** commits and pushes that contain likely secrets, and commits of `.env` files.
   - Production and destructive actions include: force push, direct push to the integration or production branch, `git reset --hard`, `vercel --prod`/promote/rollback/domains, `supabase db push`, any command or MCP call that names the production Supabase ref, destructive SQL through a DB client or MCP, and repo, release or secret deletion.
   - The commit check uses gitleaks when it is installed and built-in patterns otherwise.
+  - A push is denied when any commit it would publish contains a likely secret, including one removed in a later commit, because CI scans the history.
+  - The checks follow `cd <dir> &&`, `git -C <dir>` and literal shell variables, so commands that act on a git worktree are checked there. `bash -c '...'` and computed paths are not followed.
+  - `guard.protect_main_checkout: true` (off by default) denies changing the branch of the main checkout, for projects whose services run from it. Worktrees, restoring files and returning to the integration or production branch stay allowed.
   - Projects can add regexes in `guard.extra_ask_patterns`.
   - Commands that match a production environment's `access_patterns` need approval.
   - With a project config, `git commit` needs approval unless `approvals.agents_commit_feature_branches` is true. Heredoc bodies that are only written to a file don't count as commands.

@@ -4,6 +4,7 @@
 Runs the real hook scripts as subprocesses with hook-event JSON on stdin, in a
 temporary git repository. Run: python3 -I hooks/tests/test_hooks.py
 """
+import hashlib
 import json
 import os
 import subprocess
@@ -256,6 +257,124 @@ class ApprovalTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             res = run(GUARD, {"tool_name": "Bash", "tool_input": {"command": "git push origin feat/x"}, "cwd": d}, d)
             self.assertEqual(decision(res), "ask")
+
+
+class EffectiveRepoTests(unittest.TestCase):
+    """Commands that act on another folder than the hook event's cwd (agents in worktrees)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = os.path.realpath(self.tmp.name)
+        self.main, self.wt = os.path.join(base, "main"), os.path.join(base, "work tree")
+        self.remote = os.path.join(base, "remote.git")
+        os.makedirs(os.path.join(self.main, ".claude"))
+        self.config(protect=False)
+        subprocess.run(["git", "init", "-q", "--bare", self.remote], check=True)
+        self.git(self.main, "init", "-q", "-b", "main")
+        self.git(self.main, "config", "user.email", "test@example.invalid")
+        self.git(self.main, "config", "user.name", "test")
+        self.git(self.main, "remote", "add", "origin", self.remote)
+        self.git(self.main, "add", ".")
+        self.git(self.main, "commit", "-qm", "init")
+        self.git(self.main, "push", "-q", "origin", "main")
+        self.git(self.main, "worktree", "add", "-q", "-b", "feat/x", self.wt)
+
+    def config(self, protect):
+        cfg = dict(CONFIG, branches={"integration": "main", "production": "main"}, guard={"protect_main_checkout": protect})
+        with open(os.path.join(self.main, ".claude", "dev-team.json"), "w") as fh:
+            json.dump(cfg, fh)
+
+    def git(self, cwd, *args):
+        subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+    def leak(self, commit=False):
+        with open(os.path.join(self.wt, "leak.ts"), "w") as fh:
+            # Built at run time, with enough entropy for gitleaks to treat it as a real token.
+            fh.write('export const k = "ghp_' + hashlib.sha256(b"test").hexdigest()[:36] + '";\n')
+        self.git(self.wt, "add", "leak.ts")
+        if commit:
+            self.git(self.wt, "commit", "-qm", "leak")
+
+    def ask(self, command, cwd=None):
+        return decision(run(GUARD, {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": cwd or self.main}, self.main))
+
+    def test_commit_secret_check_follows_the_target_folder(self):
+        self.leak()
+        for cmd in [
+            f"cd '{self.wt}' && git commit -m x",
+            f"git -C '{self.wt}' commit -m x",
+            f"W='{self.wt}'\ngit -C \"$W\" commit -m x",
+            f"# don't push yet\ncd \"{self.wt}\"\ngit commit -m x",
+        ]:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.ask(cmd), "deny")
+        # The secret is staged in the worktree only: a commit in the main checkout is clean.
+        self.assertIsNone(self.ask(f"cd '{self.main}' && git commit -m x", cwd=self.wt))
+
+    def test_rules_see_through_git_global_options(self):
+        helper = "git -c credential.helper= -c 'credential.helper=!gh auth git-credential'"
+        for cmd in [
+            f"{helper} push origin main",
+            f"git -C '{self.wt}' push --force origin feat/x",
+            f"git -C '{self.wt}' reset --hard HEAD~1",
+            "git --no-pager push origin HEAD:main",
+        ]:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.ask(cmd), "ask")
+        self.assertIsNone(self.ask(f"{helper} push -u origin feat/x", cwd=self.wt))
+
+    def test_push_scans_every_unpushed_commit(self):
+        self.leak(commit=True)
+        self.git(self.wt, "rm", "-q", "leak.ts")
+        self.git(self.wt, "commit", "-qm", "remove leak")  # gone from the files, still in the history CI scans
+        for cmd, cwd in [
+            ("git push -u origin feat/x", self.wt),
+            ("git push -u origin feat/x", self.main),  # pushes the branch, not this checkout's HEAD
+            (f"cd '{self.wt}' && git push", self.main),
+            (f"git -C '{self.wt}' -c credential.helper= push origin HEAD:feat/x", self.main),
+        ]:
+            with self.subTest(cmd=cmd, cwd=cwd):
+                self.assertEqual(self.ask(cmd, cwd), "deny")
+        self.assertIsNone(self.ask("git push --dry-run origin feat/x", self.wt))
+        self.git(self.main, "branch", "clean")
+        self.assertIsNone(self.ask("git push origin clean"))
+
+    def test_main_checkout_is_frozen_only_when_the_project_asks(self):
+        self.assertIsNone(self.ask("git checkout --detach feat/x"))
+        self.config(protect=True)
+        for cmd, cwd in [
+            ("git checkout --detach feat/x", self.main),
+            ("git switch -c fix/y", self.main),
+            (f"cd '{self.main}' && git checkout feat/x -- README.md", self.wt),
+            (f"git -C '{self.main}' switch feat/x", self.wt),
+            ("git checkout -", self.main),
+            ("git checkout -q --detach main", self.main),
+        ]:
+            with self.subTest(cmd=cmd, cwd=cwd):
+                self.assertEqual(self.ask(cmd, cwd), "deny")
+        for cmd, cwd in [
+            ("git switch main", self.main),  # the way back
+            ("git checkout main", self.main),
+            ("git checkout -b fix/y", self.wt),
+            (f"git -C '{self.wt}' switch --detach main", self.main),
+            (f"git worktree add '{self.wt}2' && cd '{self.wt}2' && git checkout -b fix/z", self.main),  # not created yet
+            ("git checkout main -q 2>&1; git status", self.main),
+            ("git checkout -- .claude/dev-team.json && git status", self.main),  # restoring files keeps the branch
+            ("git checkout HEAD -- .claude/dev-team.json", self.main),
+            ("git checkout .claude/dev-team.json", self.main),
+            ("git show feat/x:README.md", self.main),
+            ("git commit --allow-empty -m 'docs: never\ngit checkout feat/x here'", self.main),
+        ]:
+            with self.subTest(cmd=cmd, cwd=cwd):
+                self.assertIsNone(self.ask(cmd, cwd))
+
+    def test_unreadable_target_does_not_break_the_hook(self):
+        for cmd in ["cd /no/such/dir && git commit -m x", "git -C \"$UNKNOWN\" push", "git commit -m 'unclosed"]:
+            with self.subTest(cmd=cmd):
+                res = run(GUARD, {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": self.main}, self.main)
+                self.assertEqual(res.returncode, 0)
+                self.assertNotIn("guard error", res.stderr)
 
 
 class SessionStartTests(unittest.TestCase):
