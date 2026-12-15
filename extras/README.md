@@ -13,4 +13,4 @@ Then set `modules.design_intelligence` / `modules.anti_generic_audit` to `true` 
 | Skill | Source | License |
 |---|---|---|
 | `ui-ux-pro-max` | nextlevelbuilder/ui-ux-pro-max-skill | MIT (see its LICENSE) |
-| `redesign-existing-projects` | Leonxlnx/taste-skill | MIT |
+| `redesign-existing-projects` | Leonxlnx/taste-skill | MIT (see its LICENSE) |

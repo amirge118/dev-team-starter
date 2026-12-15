@@ -1,5 +1,8 @@
 # dev-team-starter
 
+[![CI](https://github.com/amirge118/dev-team-starter/actions/workflows/ci.yml/badge.svg)](https://github.com/amirge118/dev-team-starter/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 A generic AI software team for Claude Code. Each project tailors it through one file, `.claude/dev-team.json`. The plugin itself holds no project facts: no tracker site, keys, stack, branches or language are hard-coded.
 
 ## Toolchain first: the principle behind every project
@@ -90,3 +93,7 @@ claude plugin eval ./dev-team-starter --scaffold --runs 1 --no-publish
 - Config schema 2 adds `stack.layers`, `environments` and `commands.security_scan`. v1 configs keep working; the session hook flags them and `project-setup` (sync) migrates them.
 - Layer detection at session start is a shallow file-name scan (depth 4, at most 5,000 files). It is a hint only; the user decides in `project-setup`.
 - MCP tool names differ between connector versions; the adapters tell agents to inspect schemas instead of guessing.
+
+## License
+
+[MIT](LICENSE). The optional skills in `extras/` are third-party work under their own MIT licenses; see [extras/README.md](extras/README.md).
