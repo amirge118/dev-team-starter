@@ -74,6 +74,7 @@
     "lead_merges_to_integration": false
   },
   "guard": {
+    "protect_main_checkout": false,
     "extra_ask_patterns": []
   }
 }

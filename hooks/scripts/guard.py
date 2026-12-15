@@ -3,7 +3,8 @@
 
 Reads the hook event JSON on stdin and prints a PreToolUse decision:
 - "ask"  for production, destructive or costly actions (the user confirms),
-- "deny" for a git commit whose changes contain likely secrets,
+- "deny" for a git commit or push whose changes contain likely secrets, and for
+  changing the branch of the main checkout when the project protects it,
 - nothing (normal permission flow) otherwise.
 
 Project settings come from <project>/.claude/dev-team.json when present.
@@ -15,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -35,6 +37,9 @@ SECRET_PATTERNS = [
         ),
     ),
 ]
+
+# The hook has 30 seconds in total (hooks.json); a commit and a push in one command run two scans.
+GITLEAKS_TIMEOUT = 12
 
 ENV_FILE = re.compile(r"(^|/)\.env(\.[^/]*)?$")
 ENV_TEMPLATE = re.compile(r"\.(example|sample|template|dist)$")
@@ -203,6 +208,196 @@ def without_inert_heredocs(command: str) -> str:
     return HEREDOC.sub(repl, command)
 
 
+# ------------------------------------------------- which repository a command uses
+# Agents work in git worktrees and reach them with `cd <dir> && git ...` or
+# `git -C <dir> ...`, so the hook event's cwd is often not the repository in use.
+
+GIT_VALUE = r"""(?:"[^"]*"|'[^']*'|[^\s"';&|])+"""
+GIT_GLOBAL_OPTIONS = re.compile(
+    rf"\bgit(?:\s+(?:(?:-C|-c|--git-dir|--work-tree|--namespace)\s+{GIT_VALUE}"
+    rf"|--(?:git-dir|work-tree|namespace|exec-path|config-env)={GIT_VALUE}"
+    r"|-P|-p|--no-pager|--paginate|--no-optional-locks|--literal-pathspecs|--no-replace-objects))+(?=\s)"
+)
+GIT_OPTIONS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
+PUSH_OPTIONS_WITH_VALUE = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
+ASSIGNMENT = re.compile(r"([A-Za-z_]\w*)=(.*)", re.S)
+SHELL_PREFIXES = {"then", "do", "else", "!", "{", "time", "env", "command", "exec", "sudo", "export", "rtk", "proxy"}
+
+
+def without_git_options(command: str) -> str:
+    """`git -C dir -c k=v push` -> `git push`, so the text rules see the subcommand."""
+    return GIT_GLOBAL_OPTIONS.sub("git", command)
+
+
+def shell_segments(command: str) -> list[list[str]]:
+    """Simple commands of a shell line as words; separators and comments inside quotes are text."""
+    segments, current, quote, i = [], [], "", 0
+    while i < len(command):
+        ch = command[i]
+        if ch == "\\" and quote != "'":
+            current.append(command[i:i + 2])
+            i += 2
+            continue
+        if quote:
+            quote = "" if ch == quote else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "#" and (not current or current[-1].isspace()):
+            while i < len(command) and command[i] != "\n":
+                i += 1
+            continue
+        elif ch in ";&|\n()":
+            segments.append("".join(current))
+            current = []
+            i += 1
+            continue
+        current.append(ch)
+        i += 1
+    segments.append("".join(current))
+    words = []
+    for segment in segments:
+        try:
+            words.append(shlex.split(segment))
+        except ValueError:  # unbalanced quotes
+            words.append(segment.split())
+    return [w for w in words if w]
+
+
+def git_calls(command: str, cwd: str) -> list[tuple[str, str, list[str]]]:
+    """(folder, subcommand, arguments) of each git call, following cd, -C and literal variables.
+
+    The folder is "" when it cannot be known yet, e.g. a worktree created earlier in the same line.
+    """
+    calls, names, here = [], {"HOME": os.path.expanduser("~")}, cwd
+
+    def resolve(path: str, base: str) -> str:
+        path = re.sub(r"\$(?:\{(\w+)\}|(\w+))", lambda m: names.get(m.group(1) or m.group(2), m.group(0)), path)
+        path = os.path.expanduser(path)
+        if not base and not os.path.isabs(path):
+            return ""
+        path = os.path.normpath(os.path.join(base, path))
+        return path if os.path.isdir(path) else ""
+
+    for words in shell_segments(without_inert_heredocs(command)):
+        while words and (words[0] in SHELL_PREFIXES or ASSIGNMENT.fullmatch(words[0])):
+            match = ASSIGNMENT.fullmatch(words[0])
+            if match and "$" not in match.group(2) and "`" not in match.group(2):
+                names[match.group(1)] = match.group(2)
+            words = words[1:]
+        if not words:
+            continue
+        if words[0] == "cd" and len(words) > 1:
+            here = resolve(words[1], here)
+            continue
+        if os.path.basename(words[0]) != "git":
+            continue
+        folder, rest = here, words[1:]
+        while rest and rest[0].startswith("-"):
+            if rest[0] == "-C" and len(rest) > 1:
+                folder = resolve(rest[1], folder)
+            rest = rest[2:] if rest[0] in GIT_OPTIONS_WITH_VALUE else rest[1:]
+        if rest:
+            calls.append((folder, rest[0], rest[1:]))
+    return calls
+
+
+def gitleaks_finds(cwd: str, *args: str) -> bool:
+    if not shutil.which("gitleaks"):
+        return False
+    try:
+        res = subprocess.run(
+            ["gitleaks", "git", *args, "--no-banner", "--redact", "--exit-code", "3", "."],
+            cwd=cwd, capture_output=True, text=True, timeout=GITLEAKS_TIMEOUT,
+        )
+        return res.returncode == 3
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def pushed_revisions(folder: str, args: list[str]) -> tuple[str, list[str]]:
+    """The remote and the revisions a `git push` sends; nothing for a dry run or a deletion."""
+    names, i = [], 0
+    while i < len(args):
+        arg = args[i]
+        if arg in ("-n", "--dry-run", "-d", "--delete"):
+            return "", []
+        if arg in ("--all", "--branches", "--mirror"):
+            names.append("--all")
+        elif arg in PUSH_OPTIONS_WITH_VALUE:
+            i += 1
+        elif not arg.startswith("-") and not re.match(r"\d*[<>]", arg):
+            names.append(arg)
+        i += 1
+    everything = "--all" in names
+    names = [n for n in names if n != "--all"]
+    remote = names[0] if names else "origin"
+    if everything:
+        heads = git(folder, "for-each-ref", "--format=%(objectname)", "refs/heads")
+        return remote, heads.split()
+    sources = [n.lstrip("+").split(":")[0] for n in names[1:]] or ["HEAD"]
+    found = [git(folder, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{s}^{{commit}}").strip() for s in sources if s]
+    return remote, [f for f in found if f]
+
+
+def push_secret_check(command: str, cwd: str) -> str | None:
+    """CI scans history, so a secret removed in a later commit still fails there: check every unpushed commit."""
+    for folder, sub, args in git_calls(command, cwd):
+        if sub != "push":
+            continue
+        folder = folder or cwd
+        remote, revisions = pushed_revisions(folder, args)
+        if not revisions:
+            continue
+        known = f"--remotes={remote}" if re.fullmatch(r"[\w.-]+", remote) else "--remotes"
+        revisions = sorted(set(revisions))[:20] + ["--not", known]
+        if not git(folder, "rev-list", "-n", "1", *revisions).strip():
+            continue
+        if shutil.which("gitleaks"):
+            found = gitleaks_finds(folder, "--log-opts=" + " ".join(revisions))
+        else:
+            found = bool(scan_text(added_lines(git(folder, "log", "-p", "--unified=0", "--no-color", "--no-ext-diff", *revisions))[0]))
+        if found:
+            return (
+                "likely secret(s) in commits this push would publish, possibly in an earlier commit. "
+                "Nothing was pushed. Find them with `gitleaks git . --redact --no-banner "
+                f"--log-opts=\"HEAD --not {known}\"`, then push a clean branch under a new name; rotate the secret if it is real."
+            )
+    return None
+
+
+def changes_branch(folder: str, args: list[str], home: set[str]) -> bool:
+    """Whether a checkout/switch leaves the home branch or brings in another branch's files."""
+    before = args[:args.index("--")] if "--" in args else args
+    if any(re.match(r"-(?:[bBcCdt]$|-detach|-orphan|-create|-force-create|-track)", a) for a in before):
+        return True
+    names = [a for a in before if (a == "-" or not a.startswith("-")) and not re.match(r"\d*[<>]", a)]
+    if not names or names[0] in home | {"HEAD"}:
+        return False
+    is_path = "--" not in args and os.path.exists(os.path.join(folder, names[0]))
+    return not (is_path and not git(folder, "rev-parse", "--verify", "--quiet", "--end-of-options", names[0]).strip())
+
+
+def main_checkout_check(command: str, cfg: dict, cwd: str, project_dir: str) -> str | None:
+    """Opt-in (guard.protect_main_checkout): services run from the main checkout, so its files must not change branch."""
+    if get(cfg, "guard", "protect_main_checkout") is not True:
+        return None
+    common = ["rev-parse", "--path-format=absolute", "--git-common-dir"]
+    home = {production_branch(cfg), get(cfg, "branches", "integration")} - {None, ""}
+    for folder, sub, args in git_calls(command, cwd):
+        if not folder or sub not in ("checkout", "switch") or not changes_branch(folder, args, home):
+            continue
+        shared = git(folder, *common).strip()
+        if not shared or shared != git(project_dir, *common).strip():
+            continue  # another repository
+        if git(folder, "rev-parse", "--path-format=absolute", "--git-dir").strip() != shared:
+            continue  # a linked worktree
+        return (
+            f"`git {sub}` in the main checkout, which this project protects because it runs from there. "
+            "Read another branch with `git show <ref>:<path>` or `git diff`, or work in a git worktree."
+        )
+    return None
+
+
 def is_commit(command: str) -> bool:
     return bool(COMMIT.search(without_inert_heredocs(command)))
 
@@ -210,9 +405,18 @@ def is_commit(command: str) -> bool:
 def commit_secret_check(command: str, cwd: str) -> str | None:
     if not is_commit(command):
         return None
+    folders = [folder or cwd for folder, sub, _ in git_calls(command, cwd) if sub == "commit"] or [cwd]
+    for folder in dict.fromkeys(folders):
+        reason = staged_secret_check(command, folder)
+        if reason:
+            return reason
+    return None
+
+
+def staged_secret_check(command: str, cwd: str) -> str | None:
     if not git(cwd, "rev-parse", "--is-inside-work-tree").strip():
         return None
-    compound_add = bool(re.search(r"\bgit\s+add\b", without_inert_heredocs(command)))
+    compound_add = bool(re.search(r"\bgit\s+add\b", without_git_options(without_inert_heredocs(command))))
     diffs = [git(cwd, "diff", "--cached", "--unified=0", "--no-color")]
     if compound_add or re.search(r"\scommit\b[^|;&]*\s-[a-zA-Z]*a", command):
         diffs.append(git(cwd, "diff", "--unified=0", "--no-color"))
@@ -220,16 +424,8 @@ def commit_secret_check(command: str, cwd: str) -> str | None:
     hits = scan_text(text)
     staged_names = git(cwd, "diff", "--cached", "--name-only").splitlines()
     env_files = [f for f in staged_names if ENV_FILE.search(f) and not ENV_TEMPLATE.search(f)]
-    if shutil.which("gitleaks"):
-        try:
-            res = subprocess.run(
-                ["gitleaks", "git", "--staged", "--no-banner", "--redact", "--exit-code", "3", "."],
-                cwd=cwd, capture_output=True, text=True, timeout=25,
-            )
-            if res.returncode == 3:
-                hits.append("gitleaks finding")
-        except (OSError, subprocess.SubprocessError):
-            pass
+    if gitleaks_finds(cwd, "--staged"):
+        hits.append("gitleaks finding")
     if env_files:
         return f"commit includes env file(s) {', '.join(env_files)}; commit only .env.example with names, never values"
     if hits:
@@ -238,13 +434,17 @@ def commit_secret_check(command: str, cwd: str) -> str | None:
     return None
 
 
-def check_bash(command: str, cfg: dict, cwd: str):
-    secret = commit_secret_check(command, cwd)
-    if secret:
-        return "deny", secret
+def check_bash(command: str, cfg: dict, cwd: str, project_dir: str):
+    blocked = (
+        main_checkout_check(command, cfg, cwd, project_dir)
+        or commit_secret_check(command, cwd)
+        or push_secret_check(command, cwd)
+    )
+    if blocked:
+        return "deny", blocked
     # Rules apply to what runs: heredoc bodies that are only data (docs, PR bodies,
     # text-editing scripts) are dropped, so text that mentions a command doesn't ask.
-    runs = without_inert_heredocs(command)
+    runs = without_git_options(without_inert_heredocs(command))
     for pat, why in bash_rules(cfg):
         if pat.search(runs):
             return "ask", f"{why}. Needs explicit user approval (team-playbook safety rule)."
@@ -344,7 +544,7 @@ def main() -> int:
 
     result = None
     if tool == "Bash":
-        result = check_bash(str(tool_input.get("command") or ""), cfg, cwd)
+        result = check_bash(str(tool_input.get("command") or ""), cfg, cwd, project_dir)
     elif tool in ("Write", "Edit", "MultiEdit"):
         result = check_write(tool_input)
     elif tool.startswith("mcp__"):

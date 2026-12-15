@@ -74,6 +74,8 @@ more parallel work today means more agents stopped on prompts.
 | T11 | Done: effort per run, M13 planning, M14 parallelism, Q1 first-pass approval, `--github` quality (Q2 reverts, Q3 rework, Q4 CI on the default branch) | quality was measured only before merge |
 | P18 | team-lead (plugin 1.6.0): one batched state check per round; CI waited for with one background `gh pr checks --watch` per PR (auto-merge is unsafe without required checks, which private free-plan repos cannot have); release verification delegated to devops-engineer; keep-alive by default whenever the lead waits mid-round | `docs/findings/2026-12-14-lead-review.md`: 46 CI polling calls, ~40 production checks, ~87 file reads by the lead, heartbeat used once in 10 sessions | lead Bash calls per session, M8, M12 |
 | P19 | `scout` agent: read-only lookups on Haiku at low effort without CLAUDE.md; the lead's cheap-lookup rule points to it (plugin 1.7.0) | 2 of 3 Explore runs used Opus ($0.58) despite the Haiku rule; ~87 file reads by the lead | scout runs and cost (report section 5); lead investigate/read share (section 4) |
+| P20 | Plugin guard (plugin 1.8.0): commit and push checks follow `cd`, `git -C` and literal variables into worktrees; text rules see through `git -c/-C` options; a push is denied when any unpushed commit holds a likely secret; opt-in `guard.protect_main_checkout` | jobOps: 21 of 183 recorded commits ran in another folder than the one scanned, 40 pushes used `git -c/-C` and skipped the push rules; lessons of 2026-12-11, 12-12 and 12-14. Replay of 11,801 recorded commands: 0 prompts lost, 6 new, all real push, branch-delete or reset commands | M1; secrets caught in CI (should be 0); new rows in jobOps `docs/LESSONS.md` |
+| P7 | Done 2026-12-15: 12 of 12 rejected security reviews were justified and both high findings already had a PoC, so no proof requirement was added | `docs/findings/2026-12-15-security-review-precision.md` | — |
 | T9 | Friction log: the team-lead records the user's complaints in each project's `docs/FRICTION.md`; rolled up in `docs/FRICTION_LOG.md` at each checkpoint | User request 2026-12-10 | Collected at every checkpoint |
 
 Re-measure after a week of real use: `python3 -I tools/insights/insights.py ... --since 2026-12-10`, then compare with the baseline and record the result in `docs/findings/`.
@@ -88,7 +90,6 @@ Re-measure after a week of real use: `python3 -I tools/insights/insights.py ... 
 | P4 | Playbook: no `sleep` polling; use `gh pr checks --watch` in a background command or a monitor | B2 | `skills/team-playbook` (agent rules) | Low | M5 goes to 0 |
 | P5 | Background agents avoid prompt-triggering steps (push, branch delete, temp cleanup) and hand them back to the lead | A6 | agents + playbook | Medium; changes the workflow | Agent prompts and waiting notices drop |
 | P6 | Done: lead cost analysis (`docs/findings/2026-12-09-cost-and-lead.md`), led to P9 | D2–D4 | analysis only | None | — |
-| P7 | Check whether security-review CHANGES REQUESTED found real issues (7 cases) | C2 | manual read | None | A finding: precision of the reviewer |
 
 ## Tracking improvements
 
@@ -115,5 +116,7 @@ Re-measure after a week of real use: `python3 -I tools/insights/insights.py ... 
 
 ## Decisions needed from the user
 - E2: after at least 3 Sonnet-lead rounds in jobOps, keep Sonnet or return to Opus (judge by lead cost per merged item, Q1, Q3 and friction rows).
-- Open candidates: P5 (agents hand prompt-triggering steps back to the lead), P7 (precision of security CHANGES REQUESTED), E1 (agents on Opus).
+- Open candidates: P5 (agents hand prompt-triggering steps back to the lead), E1 (agents on Opus).
+- Security reviews: keep CHANGES REQUESTED for medium findings, or approve with a required follow-up (`docs/findings/2026-12-15-security-review-precision.md`).
+- `guard.protect_main_checkout`: turn it on in jobOps after 1.8.0 is merged.
 - Backlog B1–B3 when you choose to pick them up.

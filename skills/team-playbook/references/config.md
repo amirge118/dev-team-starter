@@ -31,6 +31,7 @@ One file per project, created by `project-setup` or `project-adopt` from the plu
 | `approvals.agents_commit_feature_branches` | `true` only after the user said yes in setup | dev/devops agents |
 | `approvals.agents_push_and_open_prs` | `true` only after the user said yes; otherwise every `git push` / `gh pr create` needs approval (hook enforced) | dev/devops agents, team-lead, hooks |
 | `approvals.lead_merges_to_integration` | `true` only after the user said yes; otherwise the team-lead asks before each merge (or batch) | team-lead, team-lite |
+| `guard.protect_main_checkout` | `true` / `false` (default): deny changing the branch of the main checkout; for projects whose services run from it | hooks |
 | `guard.extra_ask_patterns` | list of regexes; a Bash command matching one needs user approval | hooks |
 
 Rules:
