@@ -18,7 +18,7 @@ Makes the generic team fit one project. Everything project-specific ends up in `
 1. **Tooling check.** Run `references/tooling-check.md` silently. Report only what is missing, one line each. (This covers the team's own tools. The project's toolchain is step 3a.)
 2. **Interview.** Ask only what you can't detect. If `project-adopt` passed detected values, confirm them instead of asking again. When the question tool limits questions per call (AskUserQuestion takes at most 4), use these rounds:
    - **Round 1, project:** confirm detected values (name, summary, languages, stack pack, layers, package manager, branches) and the commands.
-   - **Round 2, environments and tracker:** environments (which one is production, and how commands reach it), tracker and its identifiers, integrations, modules, mode and gates.
+   - **Round 2, environments and tracker:** environments (which one is production, and how commands reach it, and whether the project has `commands.release` / `commands.release_verify` or devops-engineer should write them), tracker and its identifiers, integrations, modules, mode and gates.
    - **Round 3, git approvals:** the three questions below, each its own question.
    If the user picks an option that needs a value (a repo, a key) but gives none, record `""`, add it to "Open questions" in `docs/STATUS.md`, and don't ask again in the same round.
    - Project name and a one-line summary.
@@ -50,7 +50,7 @@ Makes the generic team fit one project. Everything project-specific ends up in `
      "language": { "user": "en", "docs": "en" },
      "mode": { "default": "full" },
      "stack": { "pack": "generic", "layers": [], "package_manager": "" },
-     "commands": { "install": "", "lint": "", "typecheck": "", "test": "", "e2e": "", "build": "", "security_scan": "" },
+     "commands": { "install": "", "lint": "", "typecheck": "", "test": "", "e2e": "", "build": "", "security_scan": "", "release": "", "release_verify": "" },
      "branches": { "integration": "main", "production": "main" },
      "environments": [],
      "tracker": { "type": "local", "site": "", "cloud_id": "", "project_key": "", "board_id": "", "team": "", "repo": "" },

@@ -366,7 +366,7 @@ FIX_TITLE = re.compile(r"^\s*fix(?:\([^)]*\))?!?:", re.I)
 def github_quality(projects, since, gh=gh_json, rework_days=7):
     """Quality after merge, from GitHub (read-only): reverted PRs, PRs followed by a fix on the same files,
     and failing CI runs on the default branch. Missing repos or access are skipped and listed."""
-    merged_total, reverted, reworked, base, ci_done, ci_failed, skipped = 0, 0, 0, 0, 0, 0, []
+    merged_total, reverted, reworked, base, ci_done, ci_failed, ci_not_started, skipped = 0, 0, 0, 0, 0, 0, 0, []
     since_s = (since or datetime(1970, 1, 1, tzinfo=timezone.utc)).strftime("%Y-%m-%d")
     for proj in projects:
         cwd = os.path.abspath(os.path.expanduser(proj))
@@ -397,16 +397,22 @@ def github_quality(projects, since, gh=gh_json, rework_days=7):
                     reworked += 1
                     break
         runs = gh(["run", "list", "--branch", branch, "--event", "push", "--limit", "200",
-                   "--json", "conclusion,createdAt"], cwd) or []
+                   "--json", "databaseId,conclusion,createdAt"], cwd) or []
         for r in runs:
             if parse_ts(r.get("createdAt")) and parse_ts(r["createdAt"]) >= parse_ts(since_s + "T00:00:00Z") \
                     and r.get("conclusion") in ("success", "failure"):
+                if r["conclusion"] == "failure" and r.get("databaseId"):
+                    jobs = (gh(["api", f"repos/{repo.get('nameWithOwner')}/actions/runs/{r['databaseId']}/jobs"], cwd) or {}).get("jobs") or []
+                    if jobs and not any(j.get("steps") for j in jobs):
+                        ci_not_started += 1        # no job ever ran (e.g. billing or spending limit): not a code failure
+                        continue
                 ci_done += 1
                 ci_failed += r["conclusion"] == "failure"
     return {"Q_merged_prs": merged_total,
             "Q2_revert_share": round(reverted / base, 3) if base else None,
             "Q3_rework_share": round(reworked / base, 3) if base else None,
             "Q4_main_ci_failure_share": round(ci_failed / ci_done, 3) if ci_done else None,
+            "Q4_ci_runs_not_started": ci_not_started,
             "Q_github_skipped": skipped}
 
 

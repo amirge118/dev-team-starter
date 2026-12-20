@@ -1,6 +1,6 @@
 # Improvement plan: evidence first, one change at a time
 
-Status (2026-12-14): plugin 1.7.0. Applied: P1–P4, P8 (1.2.0); P9 (1.3.0); P10, P11, friction log (1.4.0); P12–P17 (1.5.0); P18 (1.6.0); P19 scout (1.7.0). Running: E2 lead on Sonnet in jobOps. Next: the checkpoint below; open candidates P5, P7, E1; deferred backlog B1–B3.
+Status (2026-12-20): plugin 1.9.0. Applied: P1–P5, P8–P19, B1–B3; P7 closed (2026-12-15). Running: E1 agents on Opus vs Sonnet in Her (from 2026-12-20), E2 lead on Sonnet in jobOps (barely ran: 1 of 11 sessions). Last checkpoint: `docs/findings/2026-12-20-checkpoint.md`.
 
 ## Next checkpoint: milestones and planning (added 2026-12-12, user request)
 Check in every project that planned after plugin 1.4.0 (jobOps T-35/T-56 roadmap, Her, any new project):
@@ -9,6 +9,7 @@ Check in every project that planned after plugin 1.4.0 (jobOps T-35/T-56 roadmap
 3. **Quality guard:** Q3 rework (baseline 18%, corrected rule) and Q1 first-pass approval (67%) did not get worse; run with `--github`.
 4. **Stage summaries:** gate and sprint summaries use the seven parts (`references/status-template.md`).
 5. **Friction:** open rows in area `planning` or `summaries` in each project's `docs/FRICTION.md`.
+7. **E1 agents on Opus (Her):** compare `agents.csv` rows with `E1 opus:` vs `E1 sonnet:` descriptions: cost per merged item, review rounds, first-pass approval.
 6. **E2 lead on Sonnet (jobOps):** run once with `--lead-model sonnet` and once with `--lead-model opus` (same `--started-since`), and compare lead cost per merged item, Q1, Q3, M7 and the user's friction rows. Stop the trial early if Q3 rises or the friction log records lead mistakes.
 Command: `GH_TOKEN=$(gh auth token --user amirge118) python3 -I -B tools/insights/insights.py --project ... --started-since 2026-12-12 --github --baseline docs/findings/2026-12-09-baseline-metrics.json`. Record the result in `docs/findings/<date>-checkpoint.md`.
 
@@ -76,6 +77,9 @@ more parallel work today means more agents stopped on prompts.
 | P19 | `scout` agent: read-only lookups on Haiku at low effort without CLAUDE.md; the lead's cheap-lookup rule points to it (plugin 1.7.0) | 2 of 3 Explore runs used Opus ($0.58) despite the Haiku rule; ~87 file reads by the lead | scout runs and cost (report section 5); lead investigate/read share (section 4) |
 | P20 | Plugin guard (plugin 1.8.0): commit and push checks follow `cd`, `git -C` and literal variables into worktrees; text rules see through `git -c/-C` options; a push is denied when any unpushed commit holds a likely secret; opt-in `guard.protect_main_checkout` | jobOps: 21 of 183 recorded commits ran in another folder than the one scanned, 40 pushes used `git -c/-C` and skipped the push rules; lessons of 2026-12-11, 12-12 and 12-14. Replay of 11,801 recorded commands: 0 prompts lost, 6 new, all real push, branch-delete or reset commands | M1; secrets caught in CI (should be 0); new rows in jobOps `docs/LESSONS.md` |
 | P7 | Done 2026-12-15: 12 of 12 rejected security reviews were justified and both high findings already had a PoC, so no proof requirement was added | `docs/findings/2026-12-15-security-review-precision.md` | — |
+| P20 | P5 applied: agents other than devops never run production commands; "Needs production" in the handoff (plugin 1.9.0) | 26 agent production prompts, 402 min waiting (2026-12-14 to 20) | agent hook asks per session |
+| P21 | B1 release convention (`commands.release`, `commands.release_verify`), B2 parallel-stream rule (plugin 1.9.0); B3 status line (user setting) | 22 release prompts, ~40 release checks by the lead | release prompts per release |
+| T12 | Q4 counts CI runs that never started separately (`Q4_ci_runs_not_started`) | 10 of 11 jobOps failures were billing refusals | — |
 | T9 | Friction log: the team-lead records the user's complaints in each project's `docs/FRICTION.md`; rolled up in `docs/FRICTION_LOG.md` at each checkpoint | User request 2026-12-10 | Collected at every checkpoint |
 
 Re-measure after a week of real use: `python3 -I tools/insights/insights.py ... --since 2026-12-10`, then compare with the baseline and record the result in `docs/findings/`.
@@ -107,7 +111,7 @@ Re-measure after a week of real use: `python3 -I tools/insights/insights.py ... 
 | E1 | Agent model experiment: run the same kind of item (e.g. backend-developer) on `opus` for a few rounds and compare requests, output tokens, tool errors, review rounds and cost per merged item with `sonnet` | The Opus vs Sonnet estimate assumes equal tokens; no same-task data yet |
 | T5 | Only if T1–T4 leave gaps: a local event log via a plugin hook (e.g. permission requests) | native prompts are invisible today |
 
-## Backlog (deferred by the user)
+## Backlog (deferred by the user; B1–B3 done 2026-12-20)
 | ID | Task | Evidence | Notes |
 |---|---|---|---|
 | B1 (2026-12-14) | Generic release convention: `commands.release` and `commands.release_verify` in the project config; devops-engineer writes both scripts once per project that releases; the lead runs a release as one command (one approval) and verifies with one command that returns a pass/fail table; `project-setup` asks for both fields | jobOps 2026-12-12 to 14: 22 production approval prompts on release steps, ~40 release checks by the lead | Content differs per project (jobOps: pull, `npm ci`, launchd restarts; Her: deploy to `agent-lab`; gerson: no release); only the convention is generic |
@@ -115,8 +119,7 @@ Re-measure after a week of real use: `python3 -I tools/insights/insights.py ... 
 | B3 (2026-12-14) | Claude Code status line with context size and minutes since the last request, so the user knows when to open a fresh session | 21% of lead cost was cache rewrites after the user returned | User setting, not plugin |
 
 ## Decisions needed from the user
-- E2: after at least 3 Sonnet-lead rounds in jobOps, keep Sonnet or return to Opus (judge by lead cost per merged item, Q1, Q3 and friction rows).
-- Open candidates: P5 (agents hand prompt-triggering steps back to the lead), E1 (agents on Opus).
-- Security reviews: keep CHANGES REQUESTED for medium findings, or approve with a required follow-up (`docs/findings/2026-12-15-security-review-precision.md`).
-- `guard.protect_main_checkout`: turn it on in jobOps after 1.8.0 is merged.
-- Backlog B1–B3 when you choose to pick them up.
+- GitHub Actions in jobOps is blocked by billing (payments failed or spending limit): fix it, or keep merging on local checks.
+- E2: start jobOps sessions on Sonnet (pick Sonnet in Paseo) for at least 3 rounds, then decide.
+- E1: after at least 5 merged items per arm in Her, decide whether implementation agents move to Opus.
+- Medium security findings: keep CHANGES REQUESTED, or approve with a required follow-up (from P7).

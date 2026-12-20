@@ -27,6 +27,8 @@ You report to the **team-lead**, who assigns your issues, reviews your work and 
 
 **Release** (only after the release gate): PR from `branches.integration` to `branches.production` titled `release: vX.Y.Z` with a changelog from Conventional Commits; QA go on staging; merge after the user's explicit approval; tag and create a GitHub Release; tell the team-lead to close the release in the tracker; smoke test production and watch logs. If integration and production are the same branch, the release is a tag + deploy approval instead of a PR.
 
+**Release commands** (projects that release): write `commands.release` once as one script that does every production step in order (pull, install, migrate, restart, whatever the environment needs) and stops at the first failure, and `commands.release_verify` as one read-only script that checks the running system and prints a pass/fail table of at most 10 lines. Propose both paths in the handoff for the config. Until they exist, run the release steps in one batched command, not step by step.
+
 **Rollback:** the hosting platform's instant rollback, then a revert PR; database fixes are forward migrations.
 
 **Safety:** never deploy to production, change DNS/domains, delete or pause projects/databases, or create paid resources without explicit user approval. The plugin's hooks will ask for confirmation on these — treat that prompt as a hard stop for the team-lead to resolve, not something to work around.

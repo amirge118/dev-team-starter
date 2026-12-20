@@ -288,6 +288,27 @@ class CollectTests(Fixture):
         # only #2 is reworked (#5 fixes its own file); shared docs, tests and styles.css (4 PRs) do not count
         self.assertEqual(q["Q3_rework_share"], round(1 / 5, 3))
 
+    def test_ci_runs_that_never_started_are_not_failures(self):
+        runs = [{"databaseId": 1, "conclusion": "success", "createdAt": "2026-12-11T00:00:00Z"},
+                {"databaseId": 2, "conclusion": "failure", "createdAt": "2026-12-11T01:00:00Z"},
+                {"databaseId": 3, "conclusion": "failure", "createdAt": "2026-12-11T02:00:00Z"}]
+
+        def fake_gh(args, cwd):
+            if args[0] == "repo":
+                return {"nameWithOwner": "o/r", "defaultBranchRef": {"name": "main"}}
+            if args[0] == "pr":
+                return []
+            if args[0] == "run":
+                return runs
+            if args[0] == "api" and args[1].endswith("/runs/3/jobs"):
+                return {"jobs": [{"conclusion": "failure", "steps": []}, {"conclusion": "skipped", "steps": []}]}
+            if args[0] == "api":
+                return {"jobs": [{"conclusion": "failure", "steps": [{"conclusion": "failure"}]}]}
+            raise AssertionError(args)
+        q = insights.github_quality(["/p"], datetime(2026, 12, 9, tzinfo=timezone.utc), gh=fake_gh)
+        self.assertEqual(q["Q4_main_ci_failure_share"], 0.5)   # run 3 never started (billing): not a failure
+        self.assertEqual(q["Q4_ci_runs_not_started"], 1)
+
     def test_verdict_variants_are_normalized(self):
         cases = {
             "VERDICT: CHANGES REQUESTED": "CHANGES REQUESTED",
