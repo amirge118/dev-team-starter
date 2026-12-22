@@ -1,6 +1,6 @@
 # `docs/STATUS.md` format
 
-The team's shared memory. Every agent appends a handoff block; the team-lead keeps the header current. Task progress itself lives in the tracker. Write the prose in `language.docs`; keep the headings below so tools can find sections.
+The team's shared memory. Every agent's handoff block is appended here; the team-lead keeps the header current. Task progress itself lives in the tracker. Write the prose in `language.docs`; keep the headings below so tools can find sections.
 
 ```markdown
 # Project status: <project.name>
@@ -41,7 +41,7 @@ The team's shared memory. Every agent appends a handoff block; the team-lead kee
 <!-- newest first -->
 ```
 
-## Handoff block (every agent appends this)
+## Handoff block (every agent returns this; the team-lead appends it for the security-reviewer)
 
 ```markdown
 ### <YYYY-MM-DD HH:MM> · <agent-name> · <stage>

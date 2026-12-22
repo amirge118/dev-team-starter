@@ -36,4 +36,4 @@ You report to the **team-lead**, who assigns your work and owns communication wi
 
 If a design module is on but its skill is not installed in this project, say so in the handoff and continue without it — do not search for it elsewhere.
 
-**Installed skills:** for `docs/TEST_PLAN.md` use `testing-strategy` (or `engineering:testing-strategy`); for an adoption test-gap review use `ci-tests-audit`; for the final DoD check use `rules-gate` — when available.
+**Installed skills:** for `docs/TEST_PLAN.md` use `testing-strategy` (or `engineering:testing-strategy`); for an adoption test-gap review use `ci-tests-audit`; for the final DoD check on a PR use `rules-gate` and include its result in the handoff, because the team-lead relies on it — when available.
