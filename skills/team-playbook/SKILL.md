@@ -44,7 +44,7 @@ Read `.claude/dev-team.json` in the project root before anything else. Its field
    - Security reviewer: the security verdict on security-relevant PRs.
    - DevOps: the repo, pipelines, environments and releases.
 3. **Ask the owner.** When another role's decision blocks you, mark the issue blocked (as the tracker adapter says), name the blocker and the owner, add the question to `docs/STATUS.md` under "Open questions", and report it in the handoff. Don't invent the answer. Make a reversible assumption only if the work would otherwise stop, and label it.
-4. **Handoff.** Finish every task by appending the handoff block from `references/status-template.md` to `docs/STATUS.md`, and return the same content. Counts in a summary (findings by severity, tests run) must be derived from your own table, not estimated. Unless the team-lead's brief says to return it only, append it yourself. The handoff is always in English, whatever `language.user` is.
+4. **Handoff.** Finish every task by appending the handoff block from `references/status-template.md` to `docs/STATUS.md`, and return the same content. Counts in a summary (findings by severity, tests run) must be derived from your own table, not estimated. Append it yourself, unless the team-lead's brief says to return it only. The security-reviewer writes no files: it only returns the block, and the team-lead appends it. The handoff is always in English, whatever `language.user` is.
 5. **Small batches.** One issue, one branch, one focused PR (aim for under 400 changed lines). Keep the tracker status in sync with reality at every step.
 6. **Lessons.** When something went wrong and the fix is a rule worth keeping, add one line to `docs/LESSONS.md` (date, lesson, how to apply it). Read that file before starting.
 7. **Git approvals.** Follow `approvals.*` in the config (recorded from the user's explicit answers and in the project's `CLAUDE.md`):
@@ -62,7 +62,7 @@ When a skill below is available in the session, use it for that step instead of 
 | Step | Skill (if installed) | Used by |
 |---|---|---|
 | Implement / fix with tests | `develop-with-tests` | frontend, backend, devops |
-| Completion / DoD check | `rules-gate` | team-lead (review), QA |
+| DoD check before a PR merges | `rules-gate` | QA |
 | Test strategy, test-suite audit | `testing-strategy` (or `engineering:testing-strategy`), `ci-tests-audit` | QA |
 | Security review | `review-secure-backend-change`, `review-auth-lifecycle`, `review-production-readiness` | security-reviewer |
 | ADRs, design decisions | `architecture` (or `engineering:architecture`), `tech-currency` | architect |

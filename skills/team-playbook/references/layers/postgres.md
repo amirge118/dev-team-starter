@@ -4,7 +4,7 @@
 
 **Essential**
 - The migration tool the project uses (Supabase CLI, Prisma, Alembic, sqitch, plain numbered SQL). Migrations run against a local or disposable database first.
-- `EXPLAIN (ANALYZE, BUFFERS)` on a local copy for any new index or hot query. Index changes need this evidence (team-playbook, secure baseline).
+- `EXPLAIN (ANALYZE, BUFFERS)` on a local copy for any new index or hot query. Index changes need this evidence.
 
 **Recommended**
 - `squawk`: lint migrations for locking and unsafe operations. Gate: `commands.lint` when the project has migration files.

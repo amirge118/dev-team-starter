@@ -1,6 +1,6 @@
 # Improvement plan: evidence first, one change at a time
 
-Status (2026-12-20): plugin 1.9.0. Applied: P1–P5, P8–P19, B1–B3; P7 closed (2026-12-15). Running: E1 agents on Opus vs Sonnet in Her (from 2026-12-20), E2 lead on Sonnet in jobOps (barely ran: 1 of 11 sessions). Last checkpoint: `docs/findings/2026-12-20-checkpoint.md`.
+Status (2026-12-22): plugin 1.9.1. Applied: P1–P5, P8–P19, B1–B3; P7 closed (2026-12-15). Running: E1 agents on Opus vs Sonnet in Her (from 2026-12-20), E2 lead on Sonnet in jobOps (barely ran: 1 of 11 sessions). Last checkpoint: `docs/findings/2026-12-20-checkpoint.md`.
 
 ## Next checkpoint: milestones and planning (added 2026-12-12, user request)
 Check in every project that planned after plugin 1.4.0 (jobOps T-35/T-56 roadmap, Her, any new project):
@@ -79,6 +79,7 @@ more parallel work today means more agents stopped on prompts.
 | P7 | Done 2026-12-15: 12 of 12 rejected security reviews were justified and both high findings already had a PoC, so no proof requirement was added | `docs/findings/2026-12-15-security-review-precision.md` | — |
 | P20 | P5 applied: agents other than devops never run production commands; "Needs production" in the handoff (plugin 1.9.0) | 26 agent production prompts, 402 min waiting (2026-12-14 to 20) | agent hook asks per session |
 | P21 | B1 release convention (`commands.release`, `commands.release_verify`), B2 parallel-stream rule (plugin 1.9.0); B3 status line (user setting) | 22 release prompts, ~40 release checks by the lead | release prompts per release |
+| P22 | Prompt audit (plugin 1.9.1): `rules-gate` runs once per PR, by QA, and the lead reads its result; the security-reviewer returns its handoff block and the lead appends it; model and effort lines now name scout, designer and devops | The lead and QA both ran the same gate; the playbook told a read-only agent to write `docs/STATUS.md`; the effort line said `medium` for scout, which is `low` | M9, Q1, Q3 |
 | T12 | Q4 counts CI runs that never started separately (`Q4_ci_runs_not_started`) | 10 of 11 jobOps failures were billing refusals | — |
 | C1 | 2026-12-22: Claude Opus 5.6 and Sonnet 5.6 (released 2026-12-21). The agents use the `opus` / `sonnet` aliases, so no agent file changed; the CLI was updated 2.1.331 → 2.1.355, where `opus` resolves to `claude-opus-5-6` and `sonnet` to `claude-sonnet-5-6` (checked with one request each; 2.1.331 rejected both IDs as `unrecognized_model`) | model release | Confounds E1, E2 and the next checkpoint: compare only sessions on the same model generation (filter by model in `agents.csv` / `--lead-model`) |
 | T9 | Friction log: the team-lead records the user's complaints in each project's `docs/FRICTION.md`; rolled up in `docs/FRICTION_LOG.md` at each checkpoint | User request 2026-12-10 | Collected at every checkpoint |
