@@ -86,6 +86,7 @@ claude plugin eval ./dev-team-starter --scaffold --runs 1 --no-publish
 
 ## Requirements
 - Git, the GitHub CLI (`gh auth login`), Python 3. gitleaks is optional.
+- Claude Code 2.1.355 or later for the newest models: the agents name the `opus`, `sonnet` and `haiku` aliases, which older versions resolve to older models (2.1.331 resolves them to the 5.5 generation and rejects the 5.6 model IDs). Run `claude update`.
 - The runtime of whatever stack the project uses.
 - MCP servers only for the integrations a project enables. The user authenticates each one with `/mcp`.
 - Agents never ask for secrets in chat. Secret **names** are listed, and the user sets the values (`gh secret set`, hosting dashboard).

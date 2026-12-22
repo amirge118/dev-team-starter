@@ -80,6 +80,7 @@ more parallel work today means more agents stopped on prompts.
 | P20 | P5 applied: agents other than devops never run production commands; "Needs production" in the handoff (plugin 1.9.0) | 26 agent production prompts, 402 min waiting (2026-12-14 to 20) | agent hook asks per session |
 | P21 | B1 release convention (`commands.release`, `commands.release_verify`), B2 parallel-stream rule (plugin 1.9.0); B3 status line (user setting) | 22 release prompts, ~40 release checks by the lead | release prompts per release |
 | T12 | Q4 counts CI runs that never started separately (`Q4_ci_runs_not_started`) | 10 of 11 jobOps failures were billing refusals | — |
+| C1 | 2026-12-22: Claude Opus 5.6 and Sonnet 5.6 (released 2026-12-21). The agents use the `opus` / `sonnet` aliases, so no agent file changed; the CLI was updated 2.1.331 → 2.1.355, where `opus` resolves to `claude-opus-5-6` and `sonnet` to `claude-sonnet-5-6` (checked with one request each; 2.1.331 rejected both IDs as `unrecognized_model`) | model release | Confounds E1, E2 and the next checkpoint: compare only sessions on the same model generation (filter by model in `agents.csv` / `--lead-model`) |
 | T9 | Friction log: the team-lead records the user's complaints in each project's `docs/FRICTION.md`; rolled up in `docs/FRICTION_LOG.md` at each checkpoint | User request 2026-12-10 | Collected at every checkpoint |
 
 Re-measure after a week of real use: `python3 -I tools/insights/insights.py ... --since 2026-12-10`, then compare with the baseline and record the result in `docs/findings/`.
