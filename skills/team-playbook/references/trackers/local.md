@@ -18,8 +18,12 @@ The default. Every work item is a section in `docs/BACKLOG.md` in the repo, so t
 - parent: T-3
 - blocks: T-14
 - links: PR https://..., design https://...
+- goal: ...
 - acceptance:
   - [ ] Given ... When ... Then ...
+- failure case: ...
+- out of scope: ...
+- verify by: ...
 - log:
   - 2026-12-08 agent-frontend: started, branch feat/T-12-time-slot-picker
 
@@ -28,6 +32,7 @@ The default. Every work item is a section in `docs/BACKLOG.md` in the repo, so t
 ```
 
 ## Rules
+- `goal` to `verify by` are the work item card from `references/planning.md`.
 - Keys are `T-<n>`. Take the next number after the highest key in the file. Never reuse a key.
 - Only the team-lead creates sprint headings, moves items between sprints and marks `done`.
 - Agents change only their own items: status, links and a dated line in `log`.

@@ -37,7 +37,7 @@ A generic AI software team for Claude Code. Each project tailors it through one 
 2. The skill asks only what it can't detect, then writes:
    - `.claude/dev-team.json`: tracker, stack pack, commands, branches, integrations, modules, gates and language (see `skills/team-playbook/references/config.md`);
    - `.mcp.json`: only the MCP servers the project enabled, from `templates/project/mcp/`;
-   - `docs/STATUS.md`, `docs/LESSONS.md`, and `docs/BACKLOG.md` when the local tracker is used.
+   - `docs/STATUS.md`, `docs/LESSONS.md`, `docs/FRICTION.md`, and `docs/BACKLOG.md` when the local tracker is used.
 3. Every session start, the hook prints the active config and any drift, such as an integration that is enabled but missing from `.mcp.json`. Run `/project-setup` again to sync.
 
 ### Options per project
@@ -55,7 +55,7 @@ A generic AI software team for Claude Code. Each project tailors it through one 
 | Language | `language.user` for chat, `language.docs` for docs. Code, commits, PRs and reviews are always English |
 
 ## Skills vs agents
-Agents do the specialist work in their own context; a subagent cannot start other agents. The skills are the parts that must run in the main session: orchestration (`team-lead`, `team-lite`), onboarding (`project-setup`, `project-adopt`) and the read-only report (`team-status`). `team-playbook` is preloaded into every agent so shared rules are written once. Where you already have skills such as `develop-with-tests`, `rules-gate`, `testing-strategy` or `review-secure-backend-change`, the agents use them instead of their own fallback procedure (playbook section 3a).
+Agents do the specialist work in their own context; a subagent cannot start other agents. The skills are the parts that must run in the main session: orchestration (`team-lead`, `team-lite`), onboarding (`project-setup`, `project-adopt`) and the read-only report (`team-status`). `team-playbook` is preloaded into every agent so shared rules are written once. The build loop, the review-readiness step and the Definition of Done table are written into the playbook (sections 3a and 5), so the team works the same with or without your own skills. Only the security-reviewer and the architect also use matching skills when they are installed.
 
 ## Hooks
 - **PreToolUse guard** (`hooks/scripts/guard.py`): **asks** before production and destructive actions, and **denies** commits and pushes that contain likely secrets, and commits of `.env` files.
@@ -81,6 +81,7 @@ Agents do the specialist work in their own context; a subagent cannot start othe
 claude plugin eval ./dev-team-starter --scaffold --runs 1 --no-publish
 ```
 - `--scaffold` is needed because six cases build a fixture repo with `scaffold.sh`.
+- `roadmap-slices` writes a file, so run it with `--allow-tools Write Edit`. Without that it fails whatever the plugin does.
 - Each run is a real Claude session billed to your account. Start with `--case <name> --runs 1`, and use `--max-cost-usd` for a hard ceiling.
 - Cases: new project → setup, lite mode for a typo fix, adopting an existing repo, Hebrew status from the local backlog, security routing before merge, no security review for an internal-only change, a roadmap that stands up a slice first and widens it (`roadmap-slices`, runs agents, so it costs more), and a negative case (an unrelated question doesn't trigger team skills).
 

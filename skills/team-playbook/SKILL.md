@@ -46,7 +46,7 @@ Read `.claude/dev-team.json` in the project root before anything else. Its field
 3. **Ask the owner.** When another role's decision blocks you, mark the issue blocked (as the tracker adapter says), name the blocker and the owner, add the question to `docs/STATUS.md` under "Open questions", and report it in the handoff. Don't invent the answer. Make a reversible assumption only if the work would otherwise stop, and label it.
 4. **Handoff.** Finish every task by appending the handoff block from `references/status-template.md` to `docs/STATUS.md`, and return the same content. Counts in a summary (findings by severity, tests run) must be derived from your own table, not estimated. Append it yourself, unless the team-lead's brief says to return it only. The security-reviewer writes no files: it only returns the block, and the team-lead appends it. The handoff is always in English, whatever `language.user` is.
 5. **Small batches.** One issue, one branch, one focused PR (aim for under 400 changed lines). Keep the tracker status in sync with reality at every step.
-6. **Lessons.** When something went wrong and the fix is a rule worth keeping, add one line to `docs/LESSONS.md` (date, lesson, how to apply it). Read that file before starting.
+6. **Lessons.** When something went wrong and the fix is a rule worth keeping, add one line to `docs/LESSONS.md` (date, lesson, how to apply it). Start the lesson with `[team]` when it would apply in any project, so it can be moved into this plugin. Read that file before starting.
 7. **Git approvals.** Follow `approvals.*` in the config (recorded from the user's explicit answers and in the project's `CLAUDE.md`):
    - `agents_commit_feature_branches` false → don't commit; finish with the diff summarized in the handoff and the branch left as is.
    - `agents_push_and_open_prs` false → commit locally if allowed, but don't push or open a PR; list the branch in the handoff as "ready to push". The team-lead asks the user (one batch per round) and pushes/opens PRs after a yes. The hook asks for approval on every push when this is false.
@@ -56,17 +56,19 @@ Read `.claude/dev-team.json` in the project root before anything else. Its field
 9. **Waiting.** Never `sleep N; check` in a loop or chain: the harness blocks it and the turn is lost. For CI use `gh pr checks <n> --watch` as a background command (or the tool's monitor); for a long build or test, run it in the background and continue; for another agent, wait for its completion notice.
 10. **Fewer prompts.** Every approval prompt stops the work until the user answers, often for a long time. Delete remote branches only through the merge (`gh pr merge --squash --delete-branch`); list stale branches and let the team-lead clean them up in one approved batch. Group steps that need approval into one command per round instead of asking step by step. Agents other than devops-engineer never run a command that matches a production environment's `access_patterns` (the live database, services, release scripts): work on a copy in a temp directory or a worktree, and list any step that needs production in the handoff under "Needs production" for the team-lead to batch. Measured: 26 production prompts hit by developer and QA agents in a week, 402 minutes of waiting.
 
-## 3a. Reuse installed skills, don't duplicate them
-When a skill below is available in the session, use it for that step instead of an ad-hoc procedure, and keep this playbook's tracker, branch, PR and handoff rules around it. When it isn't available, the agent's own instructions are the fallback. Never run two full procedures for the same step.
+## 3a. Working method
+These steps are part of the playbook and don't depend on any installed skill.
 
-| Step | Skill (if installed) | Used by |
-|---|---|---|
-| Implement / fix with tests | `develop-with-tests` | frontend, backend, devops |
-| DoD check before a PR merges | `rules-gate` | QA |
-| Test strategy, test-suite audit | `testing-strategy` (or `engineering:testing-strategy`), `ci-tests-audit` | QA |
-| Security review | `review-secure-backend-change`, `review-auth-lifecycle`, `review-production-readiness` | security-reviewer |
-| ADRs, design decisions | `architecture` (or `engineering:architecture`), `tech-currency` | architect |
-| Release checklist | `deploy-checklist` (or `engineering:deploy-checklist`) | devops |
+**Build loop** (frontend, backend and devops, for every change to executable behavior):
+1. Run the closest existing test before you edit, so a failure that was already there isn't mistaken for yours.
+2. For a bug, reproduce it with a failing test before fixing it. For new behavior, write the test first when it gives a clear signal.
+3. Test at the lowest level that proves the behavior: unit for logic; integration for storage, APIs and authorization; e2e only for a critical user flow.
+4. Make the smallest change that passes. Never weaken an assertion to get a pass. Change an existing test only when the requirement changed or the test is wrong, and say so in the handoff.
+5. Run the focused test, then the wider suite, then the rest of the gate `commands.*`.
+
+**Ready for review:** before a PR goes to QA, its author merges the integration branch into it and reruns the gate, as `references/git-workflow.md` describes.
+
+**Definition of Done table:** QA reports every line of section 5, except the approvals, as PASS, FAIL, N/A or NOT CHECKED, with evidence (a command result or `file:line`) or the reason. The team-lead reads that table instead of repeating the checks.
 
 ## 4. Git and PRs
 See `references/git-workflow.md`. In short:
@@ -76,22 +78,26 @@ See `references/git-workflow.md`. In short:
 - Feature PRs are squash-merged.
 - Before merge, CI must be green, QA must approve, and the security reviewer must approve when it applies.
 - Production is reached only through the release flow (`branches.production`) after the release gate.
+- Read other branches with `git show <ref>:<path>` or `git diff`. Never check out, switch or reset a branch in the main checkout: other sessions, and in some projects live services, run from it.
 
 ## 5. Definition of Done (every PR)
-- The linked issue's acceptance criteria are met and demonstrated (a screenshot or video for UI).
+- The linked issue's acceptance criteria and failure case are met and demonstrated (a screenshot or video for UI), and nothing it lists as out of scope was added.
+- The branch was synced with the integration branch before the review (the handoff's `Synced with` line), the PR has no conflict, and the gate passed after the sync.
 - Every non-empty command in `commands.lint`, `typecheck`, `test` and `build` passes, and CI is green.
 - Tests are added: unit tests for logic, integration tests for server, data and authorization paths, and e2e tests for new user flows.
 - UI follows `docs/DESIGN.md`. If `modules.anti_generic_audit` is on (and the skill is installed), it passes the `redesign-existing-projects` audit. If `modules.design_intelligence` is on, it passes the `ui-ux-pro-max` priority rules. It is responsive, keyboard accessible and has no serious or critical axe violations.
 - Data changes ship as new migrations, with access rules (for example RLS) and regenerated types where the stack has them.
+- New boundaries validate their input and handle failure. New dependencies were approved by the user.
 - No secrets, no debug leftovers, no untyped escape hatches without a justification.
+- The change follows the project's own `CLAUDE.md` or `AGENTS.md`.
 - Docs are updated when behavior, env vars or the architecture changed.
 - QA approved. If the PR is security-relevant (see the team-lead's routing rules), the security reviewer approved too. The issue links the PR and is In Review; the team-lead moves it to Done after the merge.
 
 ## References (load on demand)
 - `references/config.md`: every config field and what reads it.
 - `references/status-template.md`: the `docs/STATUS.md` format, the handoff block and the stage summary to the user.
-- `references/planning.md`: slice first, then widen; when work is vertical or horizontal; the milestone card.
-- `references/git-workflow.md`: branches, commits, PRs and branch protection.
+- `references/planning.md`: slice first, then widen; when work is vertical or horizontal; the milestone card and the work item card.
+- `references/git-workflow.md`: branches, commits, getting a PR ready for review, PRs and branch protection.
 - `references/trackers/*.md`: one adapter per tracker.
 - `references/integrations/*.md`: Figma, Vercel, Supabase and the GitHub MCP server.
 - `references/stacks/*.md`: stack packs. A pack's CI/PR templates are in `templates/stacks/<pack>/`.

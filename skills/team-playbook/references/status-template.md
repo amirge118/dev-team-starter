@@ -50,6 +50,7 @@ The team's shared memory. Every agent's handoff block is appended here; the team
 **Deliverables:** files / PRs / design links / deployments.
 **Checks run:** command → pass/fail (paste the failing line, not the whole log). Name any check that could not run, including tools listed in `docs/TOOLING.md` that are not installed.
 **Counts:** derived from your own findings table (e.g. 1 high, 4 medium), never estimated.
+**Synced with:** <integration branch> @ <short sha> (implementation PRs)
 **Decisions:** ... (ADR-xxxx if relevant)
 **Assumptions:** ...
 **Blockers / questions:** ... (addressed to whom)

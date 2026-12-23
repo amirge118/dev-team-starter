@@ -12,7 +12,7 @@ Needs the `Linear` MCP server (`templates/project/mcp/linear.json`) and `tracker
 | Design work | Issue with label `area:design` and a design link attachment |
 
 ## Fields
-- Title: English and imperative. Description: acceptance criteria as a checklist.
+- Title: English and imperative. Description: the work item card from `references/planning.md`, with acceptance as a checklist.
 - Labels: the owner `agent:<role>` and `area:<area>`. Priority: Urgent (P0 blocker) / High (P0) / Medium (P1) / Low (P2). Estimate: 1, 2, 3, 5 or 8.
 - Dependencies: the "blocks" relation.
 

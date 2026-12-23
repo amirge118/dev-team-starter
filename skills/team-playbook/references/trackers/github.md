@@ -15,6 +15,7 @@ Uses the `gh` CLI, or the GitHub MCP server when `integrations.github_mcp.enable
 | Board | Optional GitHub Project; status comes from labels when there is no Project |
 
 ## Commands
+- Body: the work item card from `references/planning.md`, with the acceptance checks as a task list.
 - Create: `gh issue create -R <repo> --title "..." --body-file body.md --label type:story,agent:pm,area:frontend --milestone "Sprint 1"`
 - Update status: `gh issue edit <n> -R <repo> --add-label status:in-review --remove-label status:in-progress`
 - Comment: `gh issue comment <n> -R <repo> --body "..."`

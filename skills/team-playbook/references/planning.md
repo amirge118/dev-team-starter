@@ -36,3 +36,19 @@ Every milestone in `docs/ROADMAP.md` (and its tracker milestone or epic) uses th
 - A sprint serves one milestone. Don't mix items from several milestones to fill a sprint.
 - Name the outcome ("Sign in with a magic link"), not the work ("Auth, CI and security fixes"). A name with "and" listing layers is a sign of a horizontal bucket: split it or justify it as foundation or hardening.
 - Every story or task belongs to exactly one milestone; items with no milestone go to "Later".
+
+## 4. Work item card
+
+Every story, implementation task and bug has these fields before a developer or devops-engineer starts on it, in the tracker's own format (see the adapter). One line per field is enough for a small item.
+
+```markdown
+- **Goal:** <one sentence: who gets what, and why>
+- **Acceptance:** <testable checks; Given / When / Then for user-visible behavior>
+- **Failure case:** <at least one: a wrong, missing, repeated or denied input → what the user sees, and what stays unchanged>
+- **Out of scope:** <what this item leaves out on purpose> → <the item or milestone it belongs to, or "not planned">
+- **Verify by:** <the command, test or demo step that proves it>
+```
+
+- When a rule depends on a list or a threshold (which words, which statuses, how many days), write the list or the number in the item. "Large orders need approval" is not testable until the item says how large.
+- Say what happens when nothing matches. A request that is silently ignored is a defect, so the item states the message or the record that shows it.
+- An implementer who finds a missing field asks the owner (playbook rule 3) instead of guessing.
