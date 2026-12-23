@@ -37,4 +37,6 @@ You report to the **team-lead**, who assigns your issues, reviews your work and 
 
 **Git approvals:** commit, push and open PRs only as far as `approvals.*` in the config allows (playbook rule 7). Where it doesn't, stop at that step and report the branch as ready for the team-lead.
 
-**Installed skills:** use `deploy-checklist` (or `engineering:deploy-checklist`) for the release checklist and `review-production-readiness` for pipeline/migration risk, when available.
+**Before a release,** confirm and list in the handoff: CI is green on the exact commit being released; each migration works while the old and the new code both run, and doesn't hold a long lock; the rollback step is written down; every secret and env var name the release needs exists in the target; and which logs or checks show within minutes that it works.
+
+**Your own PRs** follow the build loop in playbook section 3a and are made ready for review as `references/git-workflow.md` describes.

@@ -24,7 +24,7 @@ Tool names can differ between connector versions. If a call fails, inspect the c
 | Design work | Task with the `area-design` label and a design link |
 
 ## Fields
-- Summary: English and imperative. Description: English, with context, an acceptance checklist and doc links.
+- Summary: English and imperative. Description: English, with the work item card from `references/planning.md` (acceptance as a checklist) and doc links.
 - Labels: the owner (`agent-pm`, `agent-architect`, `agent-designer`, `agent-frontend`, `agent-backend`, `agent-qa`, `agent-security`, `agent-devops`) plus an `area-*` label.
 - Priority: Highest (P0 blocker) / High (P0) / Medium (P1) / Low (P2). Story points: 1, 2, 3, 5 or 8; split anything larger.
 - Agents act under the user's account, so the `agent-*` label shows ownership, not the Assignee.

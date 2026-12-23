@@ -57,7 +57,7 @@ Turn the findings into tracker items, per the adapter. Don't fix them yet. If th
 - Tech debt → P2.
 - A layer with no verification tool, or a tool the user deferred → P2 "toolchain gap" item, unless a high-risk flow depends on it (then P1).
 
-Each item gets evidence (`file:line` or command output), an owner label and acceptance criteria.
+Each item gets evidence (`file:line` or command output), an owner label and the work item card from `team-playbook` `references/planning.md`.
 
 ## 6. Adoption gate
 Send the user, in `language.user`:
