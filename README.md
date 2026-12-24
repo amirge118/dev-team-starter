@@ -37,7 +37,8 @@ A generic AI software team for Claude Code. Each project tailors it through one 
 2. The skill asks only what it can't detect, then writes:
    - `.claude/dev-team.json`: tracker, stack pack, commands, branches, integrations, modules, gates and language (see `skills/team-playbook/references/config.md`);
    - `.mcp.json`: only the MCP servers the project enabled, from `templates/project/mcp/`;
-   - `docs/STATUS.md`, `docs/LESSONS.md`, `docs/FRICTION.md`, and `docs/BACKLOG.md` when the local tracker is used.
+   - `docs/STATUS.md`, `docs/LESSONS.md`, `docs/FRICTION.md`, and `docs/BACKLOG.md` when the local tracker is used;
+   - `.claude/skills/verify/SKILL.md`, if you accept the offer: how to see a change work in this project's running app. The developers and QA follow it.
 3. Every session start, the hook prints the active config and any drift, such as an integration that is enabled but missing from `.mcp.json`. Run `/project-setup` again to sync.
 
 ### Options per project
@@ -88,6 +89,7 @@ claude plugin eval ./dev-team-starter --scaffold --runs 1 --no-publish
 ## Requirements
 - Git, the GitHub CLI (`gh auth login`), Python 3. gitleaks is optional.
 - Claude Code 2.1.355 or later for the newest models: the agents name the `opus`, `sonnet` and `haiku` aliases, which older versions resolve to older models (2.1.331 resolves them to the 5.5 generation and rejects the 5.6 model IDs). Run `claude update`.
+- Permission mode `auto` is recommended. `bypassPermissions` is meant only for isolated containers and VMs. `/project-setup` explains the `autoMode` settings.
 - The runtime of whatever stack the project uses.
 - MCP servers only for the integrations a project enables. The user authenticates each one with `/mcp`.
 - Agents never ask for secrets in chat. Secret **names** are listed, and the user sets the values (`gh secret set`, hosting dashboard).
