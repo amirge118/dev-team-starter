@@ -65,6 +65,7 @@ These steps are part of the playbook and don't depend on any installed skill.
 3. Test at the lowest level that proves the behavior: unit for logic; integration for storage, APIs and authorization; e2e only for a critical user flow.
 4. Make the smallest change that passes. Never weaken an assertion to get a pass. Change an existing test only when the requirement changed or the test is wrong, and say so in the handoff.
 5. Run the focused test, then the wider suite, then the rest of the gate `commands.*`.
+6. See the change work. If the project has `.claude/skills/verify/SKILL.md`, read it and follow it for the behavior you changed; otherwise run the changed page, endpoint or command yourself. Put what you observed in the handoff, not only that tests passed.
 
 **Ready for review:** before a PR goes to QA, its author merges the integration branch into it and reruns the gate, as `references/git-workflow.md` describes.
 
@@ -97,7 +98,7 @@ See `references/git-workflow.md`. In short:
 - `references/config.md`: every config field and what reads it.
 - `references/status-template.md`: the `docs/STATUS.md` format, the handoff block and the stage summary to the user.
 - `references/planning.md`: slice first, then widen; when work is vertical or horizontal; the milestone card and the work item card.
-- `references/git-workflow.md`: branches, commits, getting a PR ready for review, PRs and branch protection.
+- `references/git-workflow.md`: branches, commits, getting a PR ready for review, PRs, CI that did not start, removing merged worktrees, and branch protection.
 - `references/trackers/*.md`: one adapter per tracker.
 - `references/integrations/*.md`: Figma, Vercel, Supabase and the GitHub MCP server.
 - `references/stacks/*.md`: stack packs. A pack's CI/PR templates are in `templates/stacks/<pack>/`.
