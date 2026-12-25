@@ -28,4 +28,4 @@ Never skip: the tracker item, the PR, QA review, green CI. Lite removes planning
 
 When the repository can't run this flow (no remote, no integration branch, no CI or checks), say what is missing and offer `project-setup` to fix it first. Don't suggest skipping the PR, QA or CI: that is the user's decision to raise, not yours to recommend.
 
-The team-lead's "Lead economy" rules apply here too: delegate the change instead of making it in the main session, batch checks into few commands, and keep their output small.
+When the work fails, follow the team-lead's section 3, step 3 (same agent, then one run on `opus`, then the user). The team-lead's "Lead economy" rules apply here too: delegate the change instead of making it in the main session, batch checks into few commands, and keep their output small.

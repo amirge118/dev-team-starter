@@ -74,6 +74,7 @@ Makes the generic team fit one project. Everything project-specific ends up in `
    - `tracker.type`: `local`, `jira`, `linear` or `github`.
    - An unknown value goes in as `""`, and you ask the user about it. Never invent a value.
 3a. **Toolchain.** Follow `team-playbook` `references/toolchain.md`: candidates per layer, a silent `--version` check, one proposal table to the user, install only what they approve, wire the gate tools into `commands.*`, and write `docs/TOOLING.md`. Do this before the baseline, because the baseline runs these commands.
+3b. **Verify skill.** When the project has something to run and no `.claude/skills/verify/SKILL.md`, offer to write one, as `references/verify-skill.md` describes. In an empty project, do this after the first runnable slice instead.
 4. **MCP servers.** For each enabled integration, plus the tracker's server (`atlassian` or `linear`), merge its snippet into the project's `.mcp.json`.
    - Create the file if it is missing. Never remove or overwrite an existing server without asking, and show the diff first.
    - Supabase: put `staging_project_ref` in the URL. Never use the production ref.

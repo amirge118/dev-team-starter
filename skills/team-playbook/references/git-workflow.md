@@ -31,6 +31,21 @@ After that, sync again only when the PR shows a conflict or CI requires it, not 
 - CI: `gh pr checks <n> --watch`, run as a background command; never `sleep`-poll. Logs: `gh run view <run-id> --log-failed`.
 - Remote branches are deleted by `--delete-branch` at merge, not with `git push --delete`. Stale branches are listed and removed in one batch the user approves once.
 
+## CI that did not start
+A run that failed before any step ran is neither green nor red: the code was not checked. The usual sign is a job with no steps and an annotation such as "The job was not started because recent account payments have failed or your spending limit needs to be increased" (`gh run view <run-id>`).
+- Don't rerun it, and don't send the PR back to its author. Only the user can fix billing.
+- Tell the user once, with the link to the run, and ask whether merges wait or go ahead on local checks until CI is back. Record the answer with its date in `docs/STATUS.md`; it applies to every PR until CI runs again.
+- When the user chose local checks, QA runs every gate `commands.*` on the PR's head commit, and the merge comment says "CI did not run; local checks on <short sha>". QA and security approvals are still required.
+
+## After the merge: remove the worktree
+`--delete-branch` leaves the agent's worktree on disk, and dozens of old ones take gigabytes. At the end of a round, the team-lead removes the worktrees of merged work. From the main checkout, for each path in `git worktree list`:
+1. **Merged:** `gh pr list --state merged --head <branch> --json number,headRefOid` returns the worktree's `HEAD`. After a squash merge, `git branch --merged` doesn't list the branch.
+   An escalated item (team-lead, section 3, step 3) leaves two worktrees that this check misses: the new one is detached, and the old one stopped at an earlier commit. For both, query the item's branch, and accept a `HEAD` that is the PR's `headRefOid` or an ancestor of it (`git merge-base --is-ancestor <HEAD> <headRefOid>`).
+2. **Nothing to lose:** `git -C <path> status --porcelain --ignored` lists only things that can be rebuilt, such as `node_modules/` or caches. `git worktree remove` refuses when there are uncommitted files, but it deletes ignored ones (`.env`, local data, run results) without a warning.
+3. **Not in use:** the worktree isn't locked, and no running agent or other session works in it.
+
+Then run `git worktree remove <path>`, never with `--force` and never `rm -rf`. A worktree that fails a check stays; list it for the user with the reason.
+
 ## "Repository not found"
 For a repository you know exists, this usually means that another `gh` account is active on the machine. Don't switch the account: other sessions use it. An agent reports the branch as "ready to push". The team-lead runs that one command with `GH_TOKEN="$(gh auth token --user <owner>)"` and never prints the token.
 
