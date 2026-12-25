@@ -24,7 +24,7 @@ A generic AI software team for Claude Code. Each project tailors it through one 
 | Skill | `team-playbook` | Shared rules, the config reference, adapters (`trackers/`, `integrations/`, `stacks/`) and templates |
 | Extras (not loaded) | `extras/ui-ux-pro-max`, `extras/redesign-existing-projects` | Optional design skills, installed per UI project (see `extras/README.md`) |
 | Agents | `product-manager`, `software-architect`, `ux-ui-designer` | Planning and design (`opus`) |
-| Agents | `frontend-developer`, `backend-developer`, `qa-engineer` | Build and test (`sonnet`, each in its own git worktree) |
+| Agents | `frontend-developer`, `backend-developer`, `qa-engineer` | Build and test (`sonnet`, each in its own git worktree; work that still fails after two rounds gets one run on `opus` before the lead asks the user) |
 | Agent | `security-reviewer` | Read-only security review, only for PRs that cross a trust boundary (`sonnet`; the lead escalates to `opus` for auth, access-rule and baseline reviews; tools limited to Read/Grep/Glob/Bash) |
 | Agent | `scout` | Cheap read-only lookups for the team-lead (Haiku, low effort, no CLAUDE.md): one question, a short answer with file paths |
 | Agent | `devops-engineer` | Repo, CI/CD, environments, releases (`sonnet`) |
