@@ -205,8 +205,10 @@ def command_category(tool, tool_input):
     if targets:
         return "rm -r (non-temp)"
     rest = re.sub(r"^(?:\s*cd\s+\S+\s*(?:&&|;)\s*)+", "", cmd.strip())
+    rest = re.sub(r"""^(?:\w+=(?:'[^']*'|"[^"]*"|[^\s'";]*)(?:\s*(?:&&|;)\s*|\s+))+""", "", rest)
     words = [w for w in re.split(r"\s+", rest) if w and "=" not in w and w not in ("rtk", "proxy", "&&", "sudo")]
-    return f"other:{words[0] if words else '?'}"
+    # A quoted or multi-line command can start with a piece of its own data: keep only what looks like a command name.
+    return f"other:{words[0]}" if words and re.fullmatch(r"[\w./-]{1,60}", words[0], re.A) else "other"
 
 
 def classify_result(text, is_error):
