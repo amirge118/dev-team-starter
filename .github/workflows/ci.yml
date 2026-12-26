@@ -21,5 +21,9 @@ jobs:
           python-version: "3.12"
       - name: Hook tests
         run: python3 -I -B hooks/tests/test_hooks.py
+      - name: Live log tests
+        run: python3 -I -B hooks/tests/test_team_log.py
       - name: Insights tests
         run: python3 -B tools/insights/test_insights.py
+      - name: Health and live view tests
+        run: python3 -I -B tools/insights/test_health.py

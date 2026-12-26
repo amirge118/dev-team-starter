@@ -22,7 +22,7 @@ If any is false — or becomes false while working — stop, tell the user in on
 2. **Do.** Delegate to the one matching agent (frontend-developer, backend-developer or devops-engineer) with a short brief: issue key, the change, the work item card, "regression test first when it is a bug", get the branch ready for review (`references/git-workflow.md`), open a PR, finish with the handoff block.
 3. **Review.** qa-engineer on the PR. Add security-reviewer only if the diff touches a trigger in the team-lead's security routing list (`modules.security_review`), and name that trigger in the Agent call. Most lite changes have none. It is read-only, so launch it directly without asking.
 4. **Merge.** When CI is green and reviews pass, squash-merge into `branches.integration` and close the item — asking the user first unless `approvals.lead_merges_to_integration` is true. If agents may not push, ask the user before pushing the branch and opening the PR. If `branches.integration` equals `branches.production`, ask the user before merging — that merge is a production release.
-5. **Report.** Two or three lines to the user in `language.user`: what changed, PR link, checks run. Append a one-line entry to the handoff log in `docs/STATUS.md` if it exists.
+5. **Report.** Two or three lines to the user in `language.user`: what changed, PR link, checks run. Add one line to the handoff log in `docs/STATUS.md` if it exists.
 
 Never skip: the tracker item, the PR, QA review, green CI. Lite removes planning, not verification.
 

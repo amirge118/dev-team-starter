@@ -41,6 +41,19 @@ aggregated numbers into `docs/findings/`.
 - **Approval source**: `[dev-team-starter]` reasons come from this plugin's guard; `Destructive command`
   comes from the user's global `~/.claude/hooks/destructive-guard.sh`.
 
+## Every few days: `health.py`
+```bash
+python3 -I tools/insights/health.py [--days 4] [--project ~/Dev/x]
+python3 -I -B tools/insights/test_health.py    # its tests, and those of live.py
+```
+Finds every project with a team config by itself, compares the last days with the 14 days before them, and lists only what crossed a threshold (constants at the top of the file). Rises are compared inside one project. The `team-health` skill runs it and explains the result.
+
+## Right now: `live.py`
+`python3 -I tools/insights/live.py [--project ~/Dev/x [--item T-12]]` shows open approval prompts, running and quiet agents, and the last handoffs. It reads the log of `hooks/scripts/team_log.py`, which starts with the first session after plugin 1.13.0.
+
+## Merged items
+An item counts as merged after a successful `gh pr merge` in the transcripts, or when a commit on the integration branch (or a local `<name>/integration` branch) names it. Before plugin 1.13.0 only the first counted, so older per-item costs of projects that merge locally are too high.
+
 ## Known gaps
 - Native permission prompts that were approved leave no record.
 - Sessions without a `cost-state` record show cost as n/a.
