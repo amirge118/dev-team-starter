@@ -19,6 +19,7 @@ A generic AI software team for Claude Code. Each project tailors it through one 
 | Skill | `team-lead` | Main session as Team Lead: stages, gates, sprints, delegation, review, merge |
 | Skill | `team-lite` | Fast path for small changes: one item → one dev → QA (+ security) → merge |
 | Skill | `team-status` | Read-only progress report from the configured tracker, GitHub and deployments |
+| Skill | `team-health` | Every few days: approval waits, items that keep failing review or never merge, rising agent cost and time, and which approvals the data allows to open |
 | Skill | `project-setup` | Creates or syncs `.claude/dev-team.json`, the project `.mcp.json`, `docs/STATUS.md` and tracker scaffolding |
 | Skill | `project-adopt` | Onboards an existing codebase: read-only scan, baseline, as-is architecture, security and test audits, backlog |
 | Skill | `team-playbook` | Shared rules, the config reference, adapters (`trackers/`, `integrations/`, `stacks/`) and templates |
@@ -28,8 +29,8 @@ A generic AI software team for Claude Code. Each project tailors it through one 
 | Agent | `security-reviewer` | Read-only security review, only for PRs that cross a trust boundary (`sonnet`; the lead escalates to `opus` for auth, access-rule and baseline reviews; tools limited to Read/Grep/Glob/Bash) |
 | Agent | `scout` | Cheap read-only lookups for the team-lead (Haiku, low effort, no CLAUDE.md): one question, a short answer with file paths |
 | Agent | `devops-engineer` | Repo, CI/CD, environments, releases (`sonnet`) |
-| Hooks | `hooks/hooks.json` | Safety guard, secret scan on commit, config-drift report at session start |
-| Tools | `tools/insights/` | Reads the Claude Code transcripts of projects that use the plugin: approval prompts, blockers, time and cost per session and agent (see `docs/IMPROVEMENT_PLAN.md`) |
+| Hooks | `hooks/hooks.json` | Safety guard, secret scan on commit, config-drift report at session start, live log of agents, approval waits and handoffs |
+| Tools | `tools/insights/` | Reads the Claude Code transcripts of projects that use the plugin: approval prompts, blockers, time and cost per session and agent (see `docs/IMPROVEMENT_PLAN.md`). `health.py` compares the last days with the two weeks before; `live.py` shows what runs and waits now |
 | Evals | `evals/` | Eight routing and behavior cases for `claude plugin eval` |
 
 ## Per-project adaptation
@@ -73,9 +74,16 @@ Agents do the specialist work in their own context; a subagent cannot start othe
   - a v1 config that needs migrating;
   - layers present in the repo but not in `stack.layers`;
   - a missing `docs/TOOLING.md`;
-  - a github tracker with no repo.
+  - a github tracker with no repo;
+  - a production environment without `commands.release_verify`, and a local backlog over 60 KB;
+  - a reminder when the team health check hasn't run for 3 days.
+- **Live log** (`hooks/scripts/team_log.py`), only in projects with a team config:
+  - Records when an agent starts and ends, and how long each approval prompt waited, without the run time of the command. It stores the kind of command, not the command.
+  - Checks that a team agent ends with a complete `handoff` block (playbook section 3b), sends it back once if not, and stores the full report per item, so the next agent reads the original instead of a summary.
+  - Shows a desktop notification when a prompt is still open after 5 and after 30 minutes (macOS, or `notify-send` on Linux). A long command that was already approved looks the same until it ends.
+  - Writes to `~/.dev-team-insights/live/` on this computer, readable by you alone. Nothing is sent anywhere. Delete the folder to clear it.
 - Requires `python3`. If Python is missing or the script errors, the hooks fail open with a message on stderr; they never block every tool.
-- Tests: `python3 -I -B hooks/tests/test_hooks.py`.
+- Tests: `python3 -I -B hooks/tests/test_hooks.py` and `python3 -I -B hooks/tests/test_team_log.py`.
 
 ## Evals
 ```bash

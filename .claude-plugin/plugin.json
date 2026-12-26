@@ -1,6 +1,6 @@
 {
   "name": "dev-team-starter",
-  "version": "1.12.0",
+  "version": "1.13.0",
   "description": "Generic, per-project configurable AI software team: a Team Lead skill plus product, architecture, design, frontend, backend, QA, security and DevOps agents. Tracker, stack, integrations, language and approval gates come from each project's .claude/dev-team.json.",
   "author": { "name": "amirgefen" },
   "keywords": ["software-team", "team-lead", "agents", "code-review", "security-review", "starter"],

@@ -34,6 +34,8 @@ One file per project, created by `project-setup` or `project-adopt` from the plu
 | `guard.protect_main_checkout` | `true` / `false` (default): deny changing the branch of the main checkout; for projects whose services run from it | hooks |
 | `guard.extra_ask_patterns` | list of regexes; a Bash command matching one needs user approval | hooks |
 
+`approvals.*` change by the measured rules in `trust.md`; the user decides each change.
+
 Rules:
 - Production is not always a branch. When it is a VM, a host or a database, describe it in `environments` so the guard knows how it is reached.
 - The release gate cannot be turned off in practice: the hooks still ask before production commands even when `gates.release` is `false`.

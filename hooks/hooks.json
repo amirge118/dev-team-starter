@@ -1,5 +1,5 @@
 {
-  "description": "dev-team-starter safety and sync hooks: ask before production/destructive actions, block commits with secrets, report project-config drift at session start.",
+  "description": "dev-team-starter safety and sync hooks: ask before production/destructive actions, block commits with secrets, report project-config drift at session start, log agents, approval waits and handoffs.",
   "hooks": {
     "SessionStart": [
       {
@@ -13,6 +13,58 @@
         "matcher": "Bash|Write|Edit|MultiEdit|mcp__.*",
         "hooks": [
           { "type": "command", "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/guard.py\"", "timeout": 30 }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/team_log.py\"", "timeout": 15, "async": true }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/team_log.py\"", "timeout": 15 }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          { "type": "command", "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/team_log.py\"", "timeout": 15 },
+          { "type": "command", "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/team_log.py\" alert", "async": true, "timeout": 2100 }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash|Write|Edit|MultiEdit|mcp__.*",
+        "hooks": [
+          { "type": "command", "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/team_log.py\"", "timeout": 15, "async": true }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash|Write|Edit|MultiEdit|mcp__.*",
+        "hooks": [
+          { "type": "command", "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/team_log.py\"", "timeout": 15, "async": true }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/team_log.py\"", "timeout": 15, "async": true }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          { "type": "command", "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/team_log.py\"", "timeout": 15 }
         ]
       }
     ]

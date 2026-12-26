@@ -31,6 +31,7 @@ from datetime import datetime, timedelta, timezone
 
 PLUGIN = "dev-team-starter"
 IDLE_CAP_S = 300          # a gap longer than this counts as idle, not work
+AGENT_CACHE_S = 290        # an agent's prompt cache lives 5 minutes; a longer step makes the next request write it again
 REWRITE_MIN_TOKENS = 40000  # a request that re-writes at least this much of its context (more than it reads) is a cache rewrite
 SLOW_RESULT_S = 20        # Edit/Write slower than this, with no hook ask: probable native prompt
 FAST_TOOLS = {"Edit", "Write", "NotebookEdit"}
@@ -88,12 +89,17 @@ def parse_verdict(text: str) -> str:
 
 # ---------------------------------------------------------------- helpers
 
-def redact(text, limit=140):
-    s = re.sub(r"\s*\n\s*", " ⏎ ", str(text or "")).strip()
-    s = re.sub(r"[ \t]+", " ", s)
+def redact_text(text):
+    """The text with likely secrets and email addresses replaced; line breaks stay."""
+    s = str(text or "")
     for pat, rep in SECRET_PATTERNS:
         s = pat.sub(rep, s)
-    return s[:limit]
+    return s
+
+
+def redact(text, limit=140):
+    s = re.sub(r"\s*\n\s*", " ⏎ ", str(text or "")).strip()
+    return redact_text(re.sub(r"[ \t]+", " ", s))[:limit]
 
 
 def encode_project_path(path):
@@ -199,8 +205,10 @@ def command_category(tool, tool_input):
     if targets:
         return "rm -r (non-temp)"
     rest = re.sub(r"^(?:\s*cd\s+\S+\s*(?:&&|;)\s*)+", "", cmd.strip())
+    rest = re.sub(r"""^(?:\w+=(?:'[^']*'|"[^"]*"|[^\s'";]*)(?:\s*(?:&&|;)\s*|\s+))+""", "", rest)
     words = [w for w in re.split(r"\s+", rest) if w and "=" not in w and w not in ("rtk", "proxy", "&&", "sudo")]
-    return f"other:{words[0] if words else '?'}"
+    # A quoted or multi-line command can start with a piece of its own data: keep only what looks like a command name.
+    return f"other:{words[0]}" if words and re.fullmatch(r"[\w./-]{1,60}", words[0], re.A) else "other"
 
 
 def classify_result(text, is_error):
@@ -414,6 +422,67 @@ def github_quality(projects, since, gh=gh_json, rework_days=7):
             "Q4_main_ci_failure_share": round(ci_failed / ci_done, 3) if ci_done else None,
             "Q4_ci_runs_not_started": ci_not_started,
             "Q_github_skipped": skipped}
+
+
+PART_KEY = re.compile(r"\b([A-Z][A-Z0-9]{0,9}-\d+)[a-z]\b")            # T-65a is a part of T-65
+KEY_ALIAS = re.compile(r"\b([A-Z][A-Z0-9]{0,9}-\d+) \((GH-\d+)\)")       # a backlog row such as `V2-4 (GH-44)`
+DOCS_COMMIT = re.compile(r"^\s*docs(?:\(([^)]*)\))?!?:", re.I)
+
+
+def integration_subjects(project, since):
+    """[(time, commit subject)] of the integration branch, from the local git log; a `<name>/integration` branch counts too."""
+    cwd = os.path.abspath(os.path.expanduser(project))
+    try:
+        with open(os.path.join(cwd, ".claude", "dev-team.json"), encoding="utf-8") as fh:
+            branch = (json.load(fh).get("branches") or {}).get("integration") or "main"
+    except (OSError, ValueError, AttributeError):
+        branch = "main"
+
+    def git(*args):
+        try:
+            res = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=20)
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return res.stdout if res.returncode == 0 else ""
+
+    names = git("for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes/origin").split()
+    refs = [r for r in names if r in (branch, f"origin/{branch}") or r.endswith("/integration")]
+    lines = git("log", *refs, f"--since={since.isoformat()}", "--format=%cI%x09%s").splitlines() if refs else []
+    return [(parse_ts(when), subject) for when, _, subject in (line.partition("\t") for line in lines) if parse_ts(when)]
+
+
+def git_merged_items(project, since):
+    """{item key: time} for items whose work reached the integration branch, also without `gh pr merge`.
+
+    A docs commit counts only when the item is its scope (`docs(T-7): ...`), because planning commits name many items.
+    """
+    cwd, out = os.path.abspath(os.path.expanduser(project)), {}
+    for ts, subject in integration_subjects(project, since):
+        docs = DOCS_COMMIT.match(subject)
+        for k in issue_keys(PART_KEY.sub(r"\1", (docs.group(1) or "") if docs else subject)):
+            if not k.startswith("#") and (k not in out or ts < out[k]):
+                out[k] = ts
+    try:
+        with open(os.path.join(cwd, "docs", "BACKLOG.md"), encoding="utf-8", errors="replace") as fh:
+            aliases = KEY_ALIAS.findall(fh.read())
+    except OSError:
+        aliases = []
+    for a, b in aliases:
+        if a in out or b in out:
+            out[a] = out[b] = min(t for t in (out.get(a), out.get(b)) if t)
+    return out
+
+
+def add_git_merges(sessions, projects, since):
+    """Count an item as merged when git shows it, also without a `gh pr merge` in the transcripts."""
+    first = {}
+    for s in sessions:
+        first.setdefault(s["project"], s)
+    for project in projects:
+        name = os.path.basename(os.path.abspath(os.path.expanduser(project)))
+        if name in first:
+            for item, ts in git_merged_items(project, since).items():
+                first[name]["_prs_merged"].setdefault(item, ts)
 
 
 def classify_call(name, inp):
@@ -755,6 +824,8 @@ def summarize_session(main, subs, rates, history=()):
             "active_min": round(a["active_s"] / 60, 1), "input": tok["input"], "output": tok["output"],
             "cache_read": tok["cache_read"], "cache_create": tok["cache_create_5m"] + tok["cache_create_1h"],
             "first_context": a["contexts"][0] if a["contexts"] else 0,
+            "model_used": max(a["tokens"], key=lambda m: a["tokens"][m]["output"], default=""),
+            "slow_step_rewrites": sum((r["idle_s"] or 0) >= AGENT_CACHE_S for r in a["cache_rewrites"]),
             "est_cost_usd": round(est, 3) if est is not None else None,
             "tool_calls": a["tool_calls"], "tool_errors": a["tool_errors"],
             "hook_asks": sum(1 for e in a["events"] if e["kind"] == "hook_ask"), "verdict": a["verdict"],
@@ -1071,7 +1142,7 @@ def build_report(sessions, agents, events, missing, rates, projects, since, metr
     L.append(table(["project", "item", "merged", "agent runs", "review runs", "review verdicts in order", "agent cost",
                     "hours first run → merge", "runs by type"], rows[:40]))
     L.append("\nAn item is the tracker key (GH-n, T-n) or a PR number; a PR is mapped to the key in its title when the "
-             "transcript shows it being created. *merged* = a successful `gh pr merge` in the transcripts.\n")
+             "transcript shows it being created. *merged* = a successful `gh pr merge` in the transcripts, or a commit on the integration branch that names the item.\n")
 
     # 8. sessions
     L.append("## 8. Sessions\n")
@@ -1224,7 +1295,8 @@ def item_rows(sessions, agents):
     for key, it in items.items():
         m = merged_at.get(key)
         it["merged"] = m is not None
-        it["hours_to_merge"] = (m - first_run[key]).total_seconds() / 3600 if m and key in first_run else None
+        hours = (m - first_run[key]).total_seconds() / 3600 if m and key in first_run else None
+        it["hours_to_merge"] = hours if hours is None or hours >= 0 else None      # merged before the first run in this window
         it["by_type"] = ", ".join(f"{t} {n}" for t, n in it.pop("types").most_common())
         out.append(it)
     return out
@@ -1278,6 +1350,9 @@ def main(argv=None):
         sessions = [s for s in sessions if s["session"] in keep]
         agents = [a for a in agents if a["session"] in {k[:8] for k in keep}]
         events = [e for e in events if e["session"] in keep]
+    starts = [parse_ts(s["start"]) for s in sessions if s["start"]]
+    if starts:
+        add_git_merges(sessions, args.project, lo or since or min(starts))
     baseline = None
     if args.baseline:
         with open(args.baseline, encoding="utf-8") as fh:

@@ -19,7 +19,7 @@ You report to the **team-lead**, who assigns your work and owns communication wi
 
 **2. PR review** (`gh pr view`, `gh pr diff`, `gh pr checkout`):
 - Correctness against the issue's acceptance criteria and failure case; edge cases; error handling. Changes the issue lists as out of scope are a finding.
-- The handoff's `Synced with` line is filled in and the PR has no conflict. If not, return it at once, without a full review.
+- The handoff's `synced` field is filled in and the PR has no conflict. If not, return it at once, without a full review.
 - Tests exist and would fail without the change (not just re-checking mocks), none was skipped, and no assertion was weakened to pass; CI green. Run the config's `commands.*` yourself and record results.
 - The changed behavior works in the running app: follow the project's `.claude/skills/verify/SKILL.md` when it exists, and record what you saw.
 - Performance: N+1 queries, missing indexes, unnecessary client code, bundle size.

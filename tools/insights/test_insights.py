@@ -154,6 +154,9 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(cat("Bash", {"command": "rtk proxy git commit -q -m x"}), "git commit")
         self.assertEqual(cat("Bash", {"command": "git push origin --delete feat/x"}), "git push --delete")
         self.assertEqual(cat("Edit", {"file_path": "a"}), "tool:Edit")
+        self.assertEqual(cat("Bash", {"command": "make build"}), "other:make")
+        self.assertEqual(cat("Bash", {"command": "MSG='a private\nnote' run"}), "other:run")
+        self.assertEqual(cat("Bash", {"command": "'quoted text' x"}), "other")
 
 
 class CollectTests(Fixture):
