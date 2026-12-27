@@ -100,6 +100,37 @@ class Handoff(Base):
         self.assertIsNone(self.stop("backend-developer", "Waiting for the tests", tasks=[{"id": "1"}]))
         self.assertEqual(self.log()[-1]["event"], "agent_pause")
 
+    def transcript(self, text):
+        path = os.path.join(self.root, "agent-a1b2c3d4.jsonl")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return path
+
+    # As recorded with Claude Code 2.1.355: the list belongs to the session and holds the stopping agent itself.
+    SESSION_TASKS = [{"id": "a1b2c3d4", "type": "subagent", "status": "running", "agent_type": "dev-team-starter:qa-engineer"},
+                     {"id": "a9999999", "type": "subagent", "status": "running", "agent_type": "general-purpose"},
+                     {"id": "b2405cqf5", "type": "shell", "status": "running", "command": "gh pr checks 7 --watch"}]
+
+    def test_tasks_of_the_lead_and_of_other_agents_do_not_hide_a_report(self):
+        fields = {"tasks": self.SESSION_TASKS, "agent_transcript_path": self.transcript("{}")}
+        self.assertIsNone(self.stop("qa-engineer", GOOD_QA, **fields))
+        self.assertEqual((self.log()[-1]["event"], self.log()[-1]["complete"]), ("agent_stop", True))
+        self.assertEqual(self.stop("qa-engineer", "VERDICT: APPROVED", **fields)["decision"], "block")
+
+    def test_only_its_own_task_pauses_an_agent_and_never_a_complete_report(self):
+        fields = {"tasks": self.SESSION_TASKS, "agent_transcript_path": self.transcript("Command running in background with ID: b2405cqf5.")}
+        self.assertIsNone(self.stop("qa-engineer", "Waiting for the checks", **fields))
+        self.assertEqual(self.log()[-1]["event"], "agent_pause")
+        self.assertIsNone(self.stop("qa-engineer", GOOD_QA, **fields))
+        self.assertEqual(self.log()[-1]["event"], "agent_stop")
+
+    def test_the_same_report_sent_as_text_and_then_through_the_tool_is_stored_once(self):
+        self.stop("qa-engineer", GOOD_QA)
+        self.stop("qa-engineer", GOOD_QA)
+        self.stop("qa-engineer", GOOD_QA.replace("findings: none", "findings: 1 nit"))
+        self.assertEqual([r["event"] for r in self.log()], ["agent_stop"] * 3)
+        self.assertEqual(["complete" in r for r in self.log()], [True, False, True])
+
     def test_secrets_are_redacted_and_item_cannot_leave_the_folder(self):
         secret = "ghp_" + "a" * 36
         self.stop("backend-developer", GOOD_DEV.replace("T-12\n", "../../../etc/T-9/../x\n") + f"\ntoken {secret}")

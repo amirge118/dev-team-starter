@@ -23,7 +23,7 @@ import live  # noqa: E402
 BASELINE_DAYS = 14          # what the last days are compared with
 
 # Thresholds. A finding needs enough runs behind it, so a single long run does not raise an alarm.
-RISE = 1.3                 # median cost or time per run grew by 30%
+RISE = 1.3                 # median cost or time per round grew by 30%
 MIN_RUNS = 5               # runs of one agent type in each period
 LONG_WAIT_S = 600
 ERROR_SHARE = 0.12         # share of an agent type's tool calls that failed
@@ -86,9 +86,11 @@ def within(value, lo, hi):
 
 
 def agent_stats(runs):
-    costs = [a["est_cost_usd"] for a in runs if a["est_cost_usd"] is not None]
+    """Cost and minutes are per round: a resumed agent does several rounds in one run."""
+    costs = [a["est_cost_usd"] / a["rounds"] for a in runs if a["est_cost_usd"] is not None]
     calls = sum(a["tool_calls"] for a in runs)
-    return {"runs": len(runs), "minutes": round(statistics.median(a["active_min"] for a in runs), 1),
+    return {"runs": len(runs), "rounds": sum(a["rounds"] for a in runs),
+            "minutes": round(statistics.median(a["active_min"] / a["rounds"] for a in runs), 1),
             "cost": round(statistics.median(costs), 2) if costs else None, "calls": calls,
             "errors": round(sum(a["tool_errors"] for a in runs) / calls, 3) if calls else 0.0,
             "asks": sum(a["hook_asks"] for a in runs), "rewrites": round(sum(a["slow_step_rewrites"] for a in runs) / len(runs), 1),
@@ -238,7 +240,7 @@ def findings(now, prev, asks, looping, stalled, handoffs, reverted, settings):
                      if n[f] and p[f] and n[f] >= RISE * p[f]]
             if rises:
                 cause, do = rise_cause(p, n)
-                out.append(("medium", f"{name}: the median run rose in {' and '.join(rises)} ({p['runs']} runs before, {n['runs']} now){cause}", do))
+                out.append(("medium", f"{name}: the median round rose in {' and '.join(rises)} ({p['runs']} runs before, {n['runs']} now){cause}", do))
     for t, n in now["types"].items():
         if n["calls"] >= MIN_CALLS and n["errors"] >= ERROR_SHARE:
             out.append(("medium", f"{t}: {n['errors']:.0%} of {n['calls']} tool calls failed", "look for a repeated wrong command and add it to docs/LESSONS.md"))
@@ -272,9 +274,9 @@ def render(days, now_ts, projects, now, prev, asks, looping, stalled, handoffs, 
     if handoffs["handoffs"] or handoffs["exact_waits"]:
         L.append(f"Live log: {handoffs['handoffs']} handoffs, {pct(handoffs['complete'])} complete; {handoffs['exact_waits']} answered prompts "
                  f"waited {handoffs['exact_wait_h']} h in total, without run time.\n")
-    L += ["## Agents (median per run, now / before; all projects together)", insights.table(
-        ["agent", "runs", "active min", "cost", "context rewrites per run", "failed calls", "prompts"],
-        [[t, f"{n['runs']} / {p.get('runs', 0)}", f"{n['minutes']} / {p.get('minutes', '-')}", f"${n['cost']} / ${p.get('cost', '-')}", f"{n['rewrites']} / {p.get('rewrites', '-')}",
+    L += ["## Agents (median per round, now / before; all projects together)", insights.table(
+        ["agent", "runs", "rounds", "active min", "cost", "context rewrites per run", "failed calls", "prompts"],
+        [[t, f"{n['runs']} / {p.get('runs', 0)}", f"{n['rounds']} / {p.get('rounds', 0)}", f"{n['minutes']} / {p.get('minutes', '-')}", f"${n['cost']} / ${p.get('cost', '-')}", f"{n['rewrites']} / {p.get('rewrites', '-')}",
           f"{n['errors']:.0%}", n["asks"]] for t, n in sorted(now["types"].items(), key=lambda x: -x[1]["runs"]) for p in [prev["types"].get(t, {})]])]
     L += ["## Approvals, both periods", insights.table(
         ["kind", "asked", "rejected", "waited min", "real rejection rate below", "what the data allows"],

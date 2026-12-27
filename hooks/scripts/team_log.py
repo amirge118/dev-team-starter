@@ -186,25 +186,56 @@ def handoff_request(role: str, problems: list) -> str:
             f"```handoff\n{lines}\n```\nThe fields are described in the team playbook, section 3b.")
 
 
+def waits_for_own_task(event: dict) -> bool:
+    """True when a running background task was started by the agent that stops now.
+
+    `background_tasks` lists the tasks of the whole session: the stopping agent itself, other agents and the lead's
+    commands. The id of an agent's own task is in its transcript, in the result of the call that started it.
+    """
+    tasks = [t for t in event.get("background_tasks") or [] if t.get("id") != event.get("agent_id")]
+    if not tasks:
+        return False
+    try:
+        with open(event.get("agent_transcript_path") or "", encoding="utf-8", errors="replace") as fh:
+            transcript = fh.read()
+    except OSError:
+        return any(t.get("type") != "subagent" for t in tasks)
+    return any(t.get("id") and str(t["id"]) in transcript for t in tasks)
+
+
+def is_stored(folder: str, suffix: str, report: str) -> bool:
+    """True when the last report of this agent for this item is the same text."""
+    names = sorted(n for n in os.listdir(folder) if n.endswith(suffix)) if os.path.isdir(folder) else []
+    if not names:
+        return False
+    with open(os.path.join(folder, names[-1]), encoding="utf-8") as fh:
+        return fh.read() == report
+
+
 def on_agent_stop(base, project, event):
     role = short_type(event)
     close_prompts(base, event)
     if role not in BUILDERS | REVIEWERS | OTHERS or not str(event.get("agent_type")).startswith(PLUGIN + ":"):
         record(base, project, event, "agent_stop")
         return None
-    if event.get("background_tasks"):
-        record(base, project, event, "agent_pause")       # it waits for its own background work and will continue
-        return None
     text = event.get("last_assistant_message") or ""
     fields = parse_handoff(text)
     problems = handoff_problems(role, fields)
+    if problems and waits_for_own_task(event):
+        record(base, project, event, "agent_pause")       # it will continue when its background work ends
+        return None
     if problems and not event.get("stop_hook_active"):
         record(base, project, event, "handoff_returned", missing=[p.split(" ")[0] for p in problems])
         return {"decision": "block", "reason": handoff_request(role, problems)}
     keys = ITEM.findall(fields.get("item", ""))
     item = re.sub(r"[^\w.-]", "", keys[0]) if keys else "no-item"
-    path = os.path.join(base, "handoffs", item, f"{datetime.now().strftime('%Y%m%dT%H%M%S')}-{role}-{(event.get('agent_id') or '')[:6]}.md")
-    write_private(path, insights().redact_text(text) + "\n")
+    folder, suffix = os.path.join(base, "handoffs", item), f"-{role}-{(event.get('agent_id') or '')[:6]}.md"
+    report = insights().redact_text(text) + "\n"
+    if is_stored(folder, suffix, report):
+        record(base, project, event, "agent_stop", item=item)      # written as text, then sent again through SubagentHandback
+        return None
+    path = os.path.join(folder, datetime.now().strftime("%Y%m%dT%H%M%S-%f") + suffix)
+    write_private(path, report)
     record(base, project, event, "agent_stop", item=item, result=fields.get("result", "").lower(), complete=not problems,
            report=path)
     return None

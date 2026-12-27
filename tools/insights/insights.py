@@ -77,6 +77,9 @@ VERDICT = re.compile(
 VERDICT_NORMAL = {"APPROVE": "APPROVED", "REQUEST CHANGES": "CHANGES REQUESTED",
                   "REQUESTED CHANGES": "CHANGES REQUESTED", "NO GO": "NO-GO"}
 
+HANDBACK = "SubagentHandback"     # in auto mode an agent delivers its report through this tool, not as text
+COORDINATOR = "The coordinator sent a message"      # how a resumed agent sees the lead's next message
+
 
 def parse_verdict(text: str) -> str:
     """The review verdict in an agent's final text, normalized ("" when none)."""
@@ -555,7 +558,8 @@ def analyze_file(path, project, session_id, actor, agent_id=""):
     interrupts, api_errors, compactions, tool_errors = [], 0, 0, 0
     modes = Counter()
     cost = None
-    last_text = ""
+    reports, handbacks = [], {}   # the agent's reports, one per round; handback calls that have no result yet
+    last_text, reported, prev_type = "", False, ""
     contexts = []                 # tokens in context per model request (input + cache read + cache write)
     cache_rewrites = []           # requests that re-wrote the context after the prompt cache expired
     last_trigger, prev_req = "user", None
@@ -609,6 +613,8 @@ def analyze_file(path, project, session_id, actor, agent_id=""):
                     continue
                 name, inp = item.get("name"), item.get("input") or {}
                 uses[item.get("id")] = (name, inp, ts)
+                if name == HANDBACK:
+                    handbacks[item.get("id")] = str(inp.get("message") or "")
                 call_classes[classify_call(name, inp)] += 1
                 if name in ("Agent", "Task"):
                     spawns.append({"tool_use_id": item.get("id"), "type": inp.get("subagent_type") or "general-purpose",
@@ -626,6 +632,10 @@ def analyze_file(path, project, session_id, actor, agent_id=""):
                 interrupts.append(ts)
             flat = content if isinstance(content, str) else " ".join(
                 str(i.get("text") or "") for i in content or [] if isinstance(i, dict) and i.get("type") == "text")
+            if flat.startswith(COORDINATOR) and (reported or prev_type == "assistant"):
+                if last_text and not reported:
+                    reports.append(last_text)
+                last_text, reported = "", False
             if "<task-notification" in flat:
                 last_trigger = "agent_finished"
             elif isinstance(content, list) and any(isinstance(i, dict) and i.get("type") == "tool_result" for i in content):
@@ -639,6 +649,10 @@ def analyze_file(path, project, session_id, actor, agent_id=""):
                     interrupts.append(ts)
                 if item.get("type") == "tool_result":
                     text = content_text(item.get("content"))
+                    report = handbacks.pop(item.get("tool_use_id"), None)
+                    if report is not None and '"success":false' not in text:      # a hook can block the delivery
+                        reports.append(report)
+                        reported = True
                     cls = classify_result(text, bool(item.get("is_error")))
                     results[item.get("tool_use_id")] = (ts, cls)
                     use = uses.get(item.get("tool_use_id"))
@@ -667,6 +681,13 @@ def analyze_file(path, project, session_id, actor, agent_id=""):
         elif rtype == "cost-state":
             if cost is None or (rec.get("totalCostUSD") or 0) >= (cost.get("totalCostUSD") or 0):
                 cost = rec
+
+        if rtype in ("assistant", "user"):
+            prev_type = rtype
+
+    if not reported:                                      # the last round: a call cut off before its result, or plain text
+        reports += list(handbacks.values())[-1:] or ([last_text] if last_text else [])
+    verdicts = [v for v in map(parse_verdict, reports) if v]
 
     # ---- friction events
     base = {"project": project, "session": session_id, "actor": actor, "agent_id": agent_id}
@@ -742,7 +763,7 @@ def analyze_file(path, project, session_id, actor, agent_id=""):
         "first": first, "last": last, "active_s": active, "tokens": tokens, "events": events,
         "spawns": spawns, "skills": skills, "tool_calls": len(uses), "tool_errors": tool_errors,
         "api_errors": api_errors, "compactions": compactions, "cache_rewrites": cache_rewrites, "efforts": efforts, "modes": modes, "cost": cost,
-        "verdict": parse_verdict(last_text),
+        "rounds": max(len(reports), 1), "verdicts": verdicts, "verdict": verdicts[-1] if verdicts else "",
         "contexts": contexts, "call_classes": call_classes, "prs_created": prs_created, "prs_merged": prs_merged,
     }
 
@@ -829,6 +850,7 @@ def summarize_session(main, subs, rates, history=()):
             "est_cost_usd": round(est, 3) if est is not None else None,
             "tool_calls": a["tool_calls"], "tool_errors": a["tool_errors"],
             "hook_asks": sum(1 for e in a["events"] if e["kind"] == "hook_ask"), "verdict": a["verdict"],
+            "verdicts": a["verdicts"], "rounds": a["rounds"],
             "finished": meta.get("finished"),
         })
 
@@ -1103,16 +1125,16 @@ def build_report(sessions, agents, events, missing, rates, projects, since, metr
     rows = []
     for t, rs in sorted(by_type.items(), key=lambda kv: -sum(known(kv[1]))):
         mins, costs = [a["active_min"] for a in rs], known(rs)
-        verdicts = Counter(a["verdict"] for a in rs if a["verdict"])
+        verdicts = Counter(v for a in rs for v in a["verdicts"])
         models = Counter(a["model"] for a in rs)
         efforts = Counter(a["effort"] or "?" for a in rs)
-        rows.append([t, len(rs), total_of([a["est_cost_usd"] for a in rs]),
+        rows.append([t, len(rs), sum(a["rounds"] for a in rs), total_of([a["est_cost_usd"] for a in rs]),
                      f"${statistics.median(costs):.2f}" if costs else "n/a", ", ".join(f"{m} {n}" for m, n in models.most_common()),
                      ", ".join(f"{e} {n}" for e, n in efforts.most_common()),
                      f"{statistics.median([a['first_context'] for a in rs]) // 1000:.0f}k",
                      f"{statistics.median(mins):.0f}", f"{pct(mins, 0.9):.0f}", sum(a["tool_errors"] for a in rs),
                      sum(a["hook_asks"] for a in rs), ", ".join(f"{k} {v}" for k, v in verdicts.most_common()) or "-"])
-    L.append(table(["agent type", "runs", "cost", "median cost/run", "models", "effort", "starting context", "median active min",
+    L.append(table(["agent type", "runs", "rounds", "cost", "median cost/run", "models", "effort", "starting context", "median active min",
                     "p90 active min", "failed tool calls", "approval prompts", "verdicts"], rows))
     L.append("\n*failed tool calls* include ordinary non-zero exits (a failing test, `grep` with no match).\n")
 
@@ -1127,9 +1149,9 @@ def build_report(sessions, agents, events, missing, rates, projects, since, metr
             ["cost", total_of([a["est_cost_usd"] for a in sec])],
         ]))
         L.append("")
-        L.append(table(["project", "description", "item", "model", "trigger named", "verdict", "cost"],
+        L.append(table(["project", "description", "item", "model", "trigger named", "verdicts", "cost"],
                        [[a["project"], a["description"][:60], a["item"] or "-", a["model"], "yes" if a["trigger_named"] else "no",
-                         a["verdict"] or "-", money(a["est_cost_usd"])] for a in sorted(sec, key=lambda a: a["start"])]))
+                         ", ".join(a["verdicts"]) or "-", money(a["est_cost_usd"])] for a in sorted(sec, key=lambda a: a["start"])]))
         L.append("\nSince plugin 1.2.0 every security review should name its trigger, and only auth, access-rule, crypto, "
                  "payment and baseline reviews should run on opus.\n")
 
@@ -1139,7 +1161,7 @@ def build_report(sessions, agents, events, missing, rates, projects, since, metr
              ", ".join(i["verdicts"]) or "-", ("n/a" if i["cost_unknown"] and not i["agent_cost"] else f"${i['agent_cost']:.2f}" + (" +n/a" if i["cost_unknown"] else "")),
              f"{i['hours_to_merge']:.1f}" if i["hours_to_merge"] is not None else "-", i["by_type"]]
             for i in sorted(items, key=lambda i: -i["agent_cost"])]
-    L.append(table(["project", "item", "merged", "agent runs", "review runs", "review verdicts in order", "agent cost",
+    L.append(table(["project", "item", "merged", "agent runs", "review rounds", "review verdicts in order", "agent cost",
                     "hours first run → merge", "runs by type"], rows[:40]))
     L.append("\nAn item is the tracker key (GH-n, T-n) or a PR number; a PR is mapped to the key in its title when the "
              "transcript shows it being created. *merged* = a successful `gh pr merge` in the transcripts, or a commit on the integration branch that names the item.\n")
@@ -1202,7 +1224,7 @@ def checkpoint_metrics(sessions, agents, events):
     reqs, big = sum(s["requests_main"] for s in ps), sum(s["large_ctx_requests"] for s in ps)
     calls = sum(s["calls_orchestrate"] + s["calls_investigate"] + s["calls_hands_on"] + s["calls_read"] + s["calls_other"] for s in ps)
     costs = [s["cost_usd"] for s in ps if s["cost_usd"] is not None]
-    reviews = [a for a in ags if a["type"] in REVIEW_TYPES and a["verdict"]]
+    verdicts = [v for a in ags if a["type"] in REVIEW_TYPES for v in a["verdicts"]]
     sec = [a for a in ags if a["type"] == "security-reviewer"]
     known_item_costs = [i["agent_cost"] for i in merged if not i["cost_unknown"]]
 
@@ -1227,7 +1249,7 @@ def checkpoint_metrics(sessions, agents, events):
         "M6_cost_per_session": round(sum(costs) / len(costs), 2) if costs else None,
         "M6_lead_share": ratio(lead, lead + agc),
         "M7_review_runs_per_merged_item": round(sum(i["review_runs"] for i in merged) / len(merged), 2) if merged else None,
-        "M7_changes_requested_share": ratio(sum(1 for a in reviews if a["verdict"] == "CHANGES REQUESTED"), len(reviews)),
+        "M7_changes_requested_share": ratio(verdicts.count("CHANGES REQUESTED"), len(verdicts)),
         "M8_lead_requests_over_250k_share": ratio(big, reqs),
         "M8_lead_context_median": int(statistics.median([s["ctx_median"] for s in ps])) if ps else None,
         "M8_lead_requests_per_session": per(reqs),
@@ -1281,9 +1303,8 @@ def item_rows(sessions, agents):
         it["runs"] += 1
         it["types"][a["type"]] += 1
         if a["type"] in REVIEW_TYPES:
-            it["review_runs"] += 1
-            if a["verdict"]:
-                it["verdicts"].append(a["verdict"])
+            it["review_runs"] += a["rounds"]
+            it["verdicts"] += a["verdicts"]
         if a["est_cost_usd"] is None:
             it["cost_unknown"] = True
         else:
@@ -1315,7 +1336,7 @@ def write_outputs(out_dir, sessions, agents, events, report):
             if rows:
                 w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
                 w.writeheader()
-                w.writerows(rows)
+                w.writerows({k: ", ".join(v) if isinstance(v, list) else v for k, v in r.items()} for r in rows)
     with open(os.path.join(out_dir, "report.md"), "w", encoding="utf-8") as fh:
         fh.write(report)
 

@@ -23,9 +23,9 @@ def at(days):
 
 
 def run(days, type_="backend-developer", project="p", item="T-1", cost=1.0, minutes=5.0, verdict="", calls=10, errors=0,
-        model="sonnet-a", rewrites=0):
-    return {"start": at(days), "end": at(days), "type": type_, "project": project, "item": item, "est_cost_usd": cost,
-            "active_min": minutes, "tool_calls": calls, "tool_errors": errors, "hook_asks": 0, "verdict": verdict,
+        model="sonnet-a", rewrites=0, rounds=1):
+    return {"rounds": rounds, "verdicts": [verdict] if verdict else [], "start": at(days), "end": at(days), "type": type_, "project": project, "item": item, "est_cost_usd": cost,
+            "active_min": minutes, "tool_calls": calls, "tool_errors": errors, "hook_asks": 0,
             "model_used": model, "slow_step_rewrites": rewrites}
 
 
@@ -69,19 +69,24 @@ class Periods(unittest.TestCase):
 
     def test_a_rise_is_reported_inside_one_project_only(self):
         before = [run(10, item="") for _ in range(5)]
-        self.assertIn("p backend-developer: the median run rose in cost ($) from 1.0 to 2.0", self.found(before + [run(1, item="", cost=2.0)] * 5))
+        self.assertIn("p backend-developer: the median round rose in cost ($) from 1.0 to 2.0", self.found(before + [run(1, item="", cost=2.0)] * 5))
         self.assertNotIn("rose", self.found(before + [run(1, item="", cost=2.0, project="other")] * 5))
         self.assertNotIn("rose", self.found(before + [run(1, item="", cost=2.0)] * 4))       # too few runs
         self.assertNotIn("rose", self.found(before + [run(1, item="", cost=1.2)] * 5))
 
+    def test_a_run_with_more_rounds_is_not_a_rise(self):
+        before = [run(10, item="") for _ in range(5)]
+        self.assertNotIn("rose", self.found(before + [run(1, item="", cost=3.0, minutes=15.0, rounds=3)] * 5))
+        self.assertIn("cost ($) from 1.0 to 2.0", self.found(before + [run(1, item="", cost=6.0, minutes=15.0, rounds=3)] * 5))
+
     def test_a_rise_names_long_steps_and_a_model_change(self):
         old = [run(8) for _ in range(6)]
         found = self.found(old + [run(1, cost=3.0, rewrites=4, model="sonnet-b") for _ in range(6)])
-        text = next(f for f in found.split(" | ") if "median run rose" in f)
+        text = next(f for f in found.split(" | ") if "median round rose" in f)
         self.assertIn("4.0 times per run, 0.0 before", text)
         self.assertIn("from sonnet-a (6) to sonnet-b (6)", text)
         self.assertIn("under 4 minutes", text)
-        text = next(f for f in self.found(old + [run(1, cost=3.0) for _ in range(6)]).split(" | ") if "median run rose" in f)
+        text = next(f for f in self.found(old + [run(1, cost=3.0) for _ in range(6)]).split(" | ") if "median round rose" in f)
         self.assertNotIn("times per run", text)
         self.assertIn("compare the size", text)
 

@@ -126,6 +126,60 @@ class Fixture(unittest.TestCase):
         self.tmp.cleanup()
 
 
+def handback(tid, message):
+    return tool_use(tid, "SubagentHandback", {"message": message})
+
+
+def delivered(sec, tid, ok=True):
+    note = "Report delivered to your caller." if ok else "Your report wasn't delivered because a SubagentStop hook blocked it."
+    return result(sec, tid, [{"type": "text", "text": json.dumps({"success": ok, "message": note}, separators=(",", ":"))}])
+
+
+def coordinator(sec, text="Re-review the fixes"):
+    return {"type": "user", "timestamp": ts(sec), "message": {"role": "user", "content": f"The coordinator sent a message while you were working:\n{text}"}}
+
+
+class RoundTests(unittest.TestCase):
+    """An agent that is resumed reports more than once in one transcript."""
+
+    def rounds(self, records):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "agent-x.jsonl")
+            write_jsonl(path, records)
+            a = insights.analyze_file(path, "p", "s", "qa-engineer", "x")
+        return a["rounds"], a["verdicts"]
+
+    def text(self, sec, mid, text):
+        return assistant(sec, mid, [{"type": "text", "text": text}])
+
+    def test_reports_through_the_handback_tool(self):
+        got = self.rounds([assistant(1, "a", [handback("h1", "VERDICT: CHANGES REQUESTED\n1 major")]), delivered(2, "h1"),
+                           self.text(3, "b", "Report sent."), coordinator(60),
+                           assistant(70, "c", [handback("h2", "VERDICT: APPROVED")]), delivered(71, "h2")])
+        self.assertEqual(got, (2, ["CHANGES REQUESTED", "APPROVED"]))
+
+    def test_a_blocked_handback_is_not_a_round(self):
+        got = self.rounds([assistant(1, "a", [handback("h1", "VERDICT: CHANGES REQUESTED")]), delivered(2, "h1", ok=False),
+                           assistant(3, "b", [handback("h2", "VERDICT: CHANGES REQUESTED\n```handoff```")]), delivered(4, "h2")])
+        self.assertEqual(got, (1, ["CHANGES REQUESTED"]))
+
+    def test_reports_as_text(self):
+        got = self.rounds([self.text(1, "a", "VERDICT: CHANGES REQUESTED"), coordinator(60), self.text(61, "b", "Looking"),
+                           self.text(90, "c", "VERDICT: APPROVED")])
+        self.assertEqual(got, (2, ["CHANGES REQUESTED", "APPROVED"]))
+
+    def test_a_message_in_the_middle_of_work_does_not_end_the_round(self):
+        got = self.rounds([self.text(1, "a", "Looking"), assistant(2, "b", [tool_use("t", "Bash", {"command": "ls"})]), result(3, "t"),
+                           coordinator(4, "also check X"), self.text(5, "c", "VERDICT: APPROVED")])
+        self.assertEqual(got, (1, ["APPROVED"]))
+
+    def test_an_item_counts_every_round_of_its_reviewers(self):
+        row = {"project": "p", "item": "T-1", "start": "1", "type": "qa-engineer", "est_cost_usd": 1.0, "rounds": 2,
+               "verdicts": ["CHANGES REQUESTED", "APPROVED"]}
+        item, = insights.item_rows([], [row])
+        self.assertEqual((item["verdicts"], item["review_runs"], item["runs"]), (["CHANGES REQUESTED", "APPROVED"], 2, 1))
+
+
 class HelperTests(unittest.TestCase):
     def test_encoding_matches_claude_code_layout(self):
         self.assertEqual(insights.encode_project_path("/Users/a/Dev/Her"), "-Users-a-Dev-Her")
@@ -385,7 +439,7 @@ class CollectTests(Fixture):
         s1 = next(s for s in sessions if s["session"] == "s1")
         self.assertEqual((s1["cost_usd"], s1["cost_source"]), (None, "n/a"))
         report = insights.build_report(sessions, agents, events, missing, rates, [PROJECT], None)
-        self.assertIn("| qa-engineer | 1 | n/a |", report)  # unknown, not $0.00
+        self.assertIn("| qa-engineer | 1 | 1 | n/a |", report)  # unknown, not $0.00
         self.assertNotIn("$0.00", report)
 
     def test_session_without_cost_state_is_estimated_from_fitted_prices(self):

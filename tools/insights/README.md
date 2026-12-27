@@ -34,6 +34,10 @@ aggregated numbers into `docs/findings/`.
   heuristic call mix (orchestrate / investigate / hands-on).
 - **Work items**: agent runs grouped by tracker key or PR number (a PR maps to the key in its title);
   merged = a successful `gh pr merge` in the transcripts.
+- **Rounds**: a resumed agent reports several times in one run. A round is a delivered `SubagentHandback` call (auto mode;
+  a call that a hook blocked does not count) or, for agents that report as text, a finished turn that the lead answered.
+  Verdicts are read per round, `review rounds` and M7 count rounds, and `health.py` compares cost and minutes per round.
+  `docs/findings/2026-12-09-baseline-metrics.json` was made before this and counts runs, so its M7 and Q1 are not comparable.
 - **Plugin version**: the plugin repo's commit at the session start (`--plugin-repo`, default this repo).
 - **Active time**: gaps over 5 minutes between records count as idle.
 - **Approval wait**: from the tool call to its result, for calls a hook asked about. Includes run time,
