@@ -47,10 +47,16 @@ aggregated numbers into `docs/findings/`.
 
 ## Every few days: `health.py`
 ```bash
-python3 -I tools/insights/health.py [--days 4] [--project ~/Dev/x]
+python3 -I tools/insights/health.py [--days 4] [--github] [--project ~/Dev/x]
 python3 -I -B tools/insights/test_health.py    # its tests, and those of live.py
 ```
 Finds every project with a team config by itself, compares the last days with the 14 days before them, and lists only what crossed a threshold (constants at the top of the file). Rises are compared inside one project. The `team-health` skill runs it and explains the result.
+
+Its section "Quality control" holds:
+- **First review**: an item passes only when every reviewer approved in their first round. Before plugin 1.14.0 only the first verdict counted, so a yes from security could hide a no from QA.
+- **Merged without an approving review**: items a frontend or backend agent built whose last QA or security verdict before the merge was not an approval, or that had no QA review. PR numbers map to items through the merge commit, and items merged in one PR share its reviews. Reviews outside the transcripts are not visible, so check each one. Checked by hand on 2026-12-27: 10 flagged, 9 confirmed, 1 unclear (a verdict line that rejected one item and approved another in prose).
+- **Causes of rejection**: the handoff field `causes` (`skills/team-playbook/references/review-causes.md`), from the live log, since plugin 1.14.0.
+- With `--github`: the CI state of each merged PR (green, red, never started, missing) and `fix` PRs that touch the code files of a PR merged in the 7 days before.
 
 ## Right now: `live.py`
 `python3 -I tools/insights/live.py [--project ~/Dev/x [--item T-12]]` shows open approval prompts, running and quiet agents, and the last handoffs. It reads the log of `hooks/scripts/team_log.py`, which starts with the first session after plugin 1.13.0.

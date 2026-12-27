@@ -24,7 +24,7 @@ def at(days):
 
 def run(days, type_="backend-developer", project="p", item="T-1", cost=1.0, minutes=5.0, verdict="", calls=10, errors=0,
         model="sonnet-a", rewrites=0, rounds=1):
-    return {"rounds": rounds, "verdicts": [verdict] if verdict else [], "start": at(days), "end": at(days), "type": type_, "project": project, "item": item, "est_cost_usd": cost,
+    return {"rounds": rounds, "verdicts": [verdict] if verdict else [], "_verdict_log": [(at(days), [(verdict, [])])] if verdict else [], "issue_keys": item, "start": at(days), "end": at(days), "type": type_, "project": project, "item": item, "est_cost_usd": cost,
             "active_min": minutes, "tool_calls": calls, "tool_errors": errors, "hook_asks": 0,
             "model_used": model, "slow_step_rewrites": rewrites}
 
@@ -107,6 +107,61 @@ class Periods(unittest.TestCase):
         self.assertNotIn("back to false", self.found([], reverted={"p": 1}, settings={"p": {}}))
 
 
+class Quality(unittest.TestCase):
+    LO = NOW - timedelta(days=7)
+
+    def unapproved(self, agents, merged=1.0, aliases=None, item="T-1"):
+        sessions = [{"project": "p", "_prs_merged": {item: NOW - timedelta(days=merged)}}]
+        return [(r["item"], r["why"]) for r in health.merged_without_approval(sessions, agents, {"p": aliases or {}}, self.LO, NOW)]
+
+    def test_merged_without_an_approving_review(self):
+        build = run(3)
+        self.assertEqual(self.unapproved([build]), [("T-1", "no review")])
+        self.assertEqual(self.unapproved([build, run(2, "qa-engineer", verdict="APPROVED")]), [])
+        self.assertEqual(self.unapproved([build, run(2, "qa-engineer", verdict="CHANGES REQUESTED")]), [("T-1", "qa-engineer rejected it last")])
+        self.assertEqual(self.unapproved([build, run(2, "qa-engineer", verdict="CHANGES REQUESTED"), run(1.5, "qa-engineer", verdict="APPROVED")]), [])
+        self.assertEqual(self.unapproved([build, run(2, "qa-engineer", verdict="APPROVED"), run(2, "security-reviewer", verdict="CHANGES REQUESTED")]),
+                         [("T-1", "security-reviewer rejected it last")])
+
+    def test_only_reviews_before_the_merge_and_only_team_work_count(self):
+        self.assertEqual(self.unapproved([run(3), run(0.5, "qa-engineer", verdict="APPROVED")]), [("T-1", "no review")])
+        self.assertEqual(self.unapproved([run(3, "product-manager")]), [])
+        self.assertEqual(self.unapproved([run(12)], merged=10), [])                # merged before this period
+
+    def test_a_review_of_the_pr_or_of_several_items_counts(self):
+        self.assertEqual(self.unapproved([run(3), run(2, "qa-engineer", item="#94", verdict="APPROVED")], aliases={"#94": ["T-1"]}), [])
+        self.assertEqual(self.unapproved([run(3), run(2, "qa-engineer", item="T-7 T-1", verdict="APPROVED")]), [])
+
+    def test_one_report_about_two_items_counts_for_each_by_its_own_line(self):
+        review = {**run(2, "qa-engineer", item="T-2 T-1", verdict="CHANGES REQUESTED"),
+                  "_verdict_log": [(at(2), [("CHANGES REQUESTED", ["T-2"]), ("APPROVED", ["T-1"])])]}
+        self.assertEqual(self.unapproved([run(3), review]), [])
+        self.assertEqual(self.unapproved([run(3, item="T-2"), review], item="T-2"), [("T-2", "qa-engineer rejected it last")])
+
+    def test_items_merged_in_one_pr_share_their_reviews(self):
+        reviews = [run(2.5, "qa-engineer", verdict="CHANGES REQUESTED"), run(2, "qa-engineer", item="T-9", verdict="APPROVED")]
+        self.assertEqual(self.unapproved([run(3), *reviews], aliases={"#106": ["T-1", "T-9"]}), [])
+        self.assertEqual(self.unapproved([run(3), *reviews]), [("T-1", "qa-engineer rejected it last")])
+
+    def test_a_security_review_does_not_replace_qa(self):
+        self.assertEqual(self.unapproved([run(3), run(2, "security-reviewer", verdict="APPROVED")]), [("T-1", "no QA review")])
+
+    def test_a_review_without_a_readable_verdict_is_reported_as_such(self):
+        self.assertEqual(self.unapproved([run(3), run(2, "qa-engineer")]), [("T-1", "review without a verdict")])
+
+    def test_causes_and_merges_become_findings(self):
+        events = [{"ts": at(1), "causes": {"stale-docs": 3, "weak-test": 1}}, {"ts": at(1), "causes": {"stale-docs": 1}}, {"ts": at(9), "causes": {"design": 9}}]
+        causes = health.cause_counts(events, self.LO, NOW)
+        self.assertEqual(causes, {"stale-docs": 4, "weak-test": 1})
+        prs = [{"project": "p", "number": n, "ci": c, "repairs": []} for n, c in ((1, "not started"), (2, "not started"), (3, "green"), (4, "red"))]
+        text = " | ".join(f"{s}: {w} > {d}" for s, w, d in health.quality_findings(causes, [{"project": "p", "item": "T-1", "why": "no review"}], prs))
+        self.assertIn("high: p: 2 of 4 merged PRs had CI that never started", text)
+        self.assertIn("high: p: 1 of 4 merged PRs had red CI", text)
+        self.assertIn("p T-1 (no review)", text)
+        self.assertIn("4 of 5 causes of rejection were `stale-docs`", text)
+        self.assertEqual(health.quality_findings({"stale-docs": 2}, [], [prs[2]]), [])
+
+
 class Git(unittest.TestCase):
     def test_items_merged_without_gh(self):
         with tempfile.TemporaryDirectory() as d:
@@ -127,6 +182,10 @@ class Git(unittest.TestCase):
             git("commit", "-q", "--allow-empty", "-m", "feat: not merged (T-9)")
             since = datetime.now(timezone.utc) - timedelta(days=1)
             self.assertEqual(sorted(insights.git_merged_items(d, since)), ["GH-44", "T-1", "T-4", "T-5", "V2-4"])
+            git("switch", "-q", "dev")
+            git("commit", "-q", "--allow-empty", "-m", "feat(T-78): no codex (#94)")
+            git("commit", "-q", "--allow-empty", "-m", "chore: T-80 and T-81 (#95)")
+            self.assertEqual(insights.item_aliases(d, since), {"#94": ["T-78"], "#95": ["T-80", "T-81"], "GH-44": ["V2-4"]})
             self.assertEqual(health.reverts([d], since), {os.path.basename(d): 1})
         self.assertEqual(insights.git_merged_items("/nonexistent", since), {})
 

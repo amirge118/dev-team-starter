@@ -90,7 +90,7 @@ next: qa-engineer: review PR #42
 ```
 - **Everyone:** `item`, `result`, `checks`, `next`. `result` is `done`, `partial`, `blocked`, `approved` or `changes-requested`. `blocked` and `partial` also need `needs`: what is missing, and from whom.
 - **frontend-developer and backend-developer:** also `branch`, `commit` and `synced` (`references/git-workflow.md`, "Ready for review").
-- **qa-engineer and security-reviewer:** also `findings`, counted by severity. The `VERDICT:` line stays the first line of the report.
+- **qa-engineer and security-reviewer:** also `findings`, counted by severity, and with `changes-requested` also `causes`: read `references/review-causes.md` for its codes. The `VERDICT:` line stays the first line of the report.
 - `checks` names each command with its result, and every check that could not run.
 
 A report without a complete block is sent back to you once. When your brief lists earlier handoffs, read those files first: they are the reports of the agents before you, in full.
@@ -121,6 +121,7 @@ See `references/git-workflow.md`. In short:
 ## References (load on demand)
 - `references/config.md`: every config field and what reads it.
 - `references/status-template.md`: the `docs/STATUS.md` format and the stage summary to the user.
+- `references/review-causes.md`: the `causes` codes of a review that requests changes.
 - `references/trust.md`: when an approval may become automatic, how that is measured, and what closes it again.
 - `references/planning.md`: slice first, then widen; when work is vertical or horizontal; the milestone card and the work item card.
 - `references/git-workflow.md`: branches, commits, getting a PR ready for review, PRs, CI that did not start, removing merged worktrees, and branch protection.

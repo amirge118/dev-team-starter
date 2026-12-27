@@ -14,6 +14,7 @@ import os
 import statistics
 import sys
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -34,6 +35,12 @@ FIRST_PASS = 0.7
 FIRST_PASS_LOW = 0.5
 MIN_REVIEWED = 5
 BIG_CONTEXT_SHARE = 0.2
+MIN_CAUSES = 5             # causes of rejection before one of them can be called repeated
+TOP_CAUSE = 0.3
+REWORK_DAYS = 7
+SEVERITIES = ("high", "medium", "choice")
+BUILDERS = {"backend-developer", "frontend-developer"}
+REJECTED = {"CHANGES REQUESTED", "BLOCKED", "NO-GO"}
 HANDOFF_COMPLETE = 0.9
 TRUST_MIN_ASKS = 20        # see skills/team-playbook/references/trust.md
 
@@ -199,6 +206,95 @@ def items_not_passing(sessions, agents, now):
     return looping, stalled
 
 
+def merged_without_approval(sessions, agents, aliases, lo, hi):
+    """Items a developer agent built that were merged in the period although the last review before the merge was not an approval."""
+    def items_of(project, keys):
+        return {i for k in keys if k for i in aliases.get(project, {}).get(k, [k])}
+
+    def with_siblings(project, items):
+        """Items merged in one PR share its reviews."""
+        return items.union(*(group for group in aliases.get(project, {}).values() if items & set(group)))
+
+    def verdicts_for(run, item):
+        """[(time, verdict)]: the line that names the item or its PR, otherwise the first line of the report."""
+        for when, lines in run["_verdict_log"]:
+            named = [v for v, keys in lines if item in with_siblings(run["project"], items_of(run["project"], keys))]
+            yield when, (named or [lines[0][0]])[0]
+
+    merged, runs = {}, defaultdict(list)
+    for s in sessions:
+        for key, when in s["_prs_merged"].items():
+            for item in items_of(s["project"], [key]):
+                known = merged.get((s["project"], item))
+                merged[(s["project"], item)] = min(when, known) if known else when
+    for a in agents:
+        keys = [a["item"]] if a["type"] in BUILDERS else [a["item"], *a["issue_keys"].split()] if a["type"] in insights.REVIEW_TYPES else []
+        items = items_of(a["project"], keys)
+        for item in with_siblings(a["project"], items) if a["type"] in insights.REVIEW_TYPES else items:
+            runs[(a["project"], item)].append(a)
+    out = []
+    for (project, item), when in sorted(merged.items()):
+        before = [a for a in runs[(project, item)] if insights.parse_ts(a["start"]) and insights.parse_ts(a["start"]) < when]
+        if not lo <= when < hi or not any(a["type"] in BUILDERS for a in before):
+            continue
+        reviews = [a for a in before if a["type"] in insights.REVIEW_TYPES]
+        last = {}
+        for t, kind, verdict in sorted((t, a["type"], v) for a in reviews for t, v in verdicts_for(a, item)
+                                       if t and insights.parse_ts(t) <= when):
+            last[kind] = verdict
+        rejected = [kind for kind, verdict in sorted(last.items()) if verdict in REJECTED]
+        why = ("no review" if not reviews else f"{rejected[0]} rejected it last" if rejected
+               else "no QA review" if not any(a["type"] == "qa-engineer" for a in reviews) else "" if "qa-engineer" in last else "review without a verdict")
+        if why:
+            out.append({"project": project, "item": item, "why": why})
+    return out
+
+
+def cause_counts(events, lo, hi):
+    """{cause: count} of the rejected reviews in the live log, most frequent first."""
+    total = Counter()
+    for e in events:
+        if e.get("causes") and within(e["ts"], lo, hi):
+            total.update(e["causes"])
+    return dict(total.most_common())
+
+
+def quality_findings(causes, unapproved, prs):
+    out, by_project = [], defaultdict(list)
+    for p in prs:
+        by_project[p["project"]].append(p["ci"])
+    for project, states in sorted(by_project.items()):
+        for state, what, do in (("not started", "had CI that never started", "fix the cause first, usually billing or the spending limit: no automatic check protects a merge until then"),
+                                ("red", "had red CI", "read the failing job; the playbook asks for green CI before a merge")):
+            if states.count(state):
+                out.append(("high", f"{project}: {states.count(state)} of {len(states)} merged PRs {what}", do))
+    if unapproved:
+        names = ", ".join(f"{r['project']} {r['item']} ({r['why']})" for r in unapproved[:8]) + (f" and {len(unapproved) - 8} more" if len(unapproved) > 8 else "")
+        out.append(("high", f"{len(unapproved)} items were merged without an approving review that the transcripts show: {names}",
+                    "check each one: a review outside the team, or a fix that nobody reviewed again"))
+    total, top = sum(causes.values()), next(iter(causes), "")
+    if total >= MIN_CAUSES and causes[top] / total >= TOP_CAUSE:
+        out.append(("medium", f"{causes[top]} of {total} causes of rejection were `{top}`", insights.CAUSES.get(top, "")))
+    return out
+
+
+def quality_section(now, prev, github, unreadable):
+    """Report lines; `now` and `prev` hold causes, unapproved and prs of each period."""
+    rows = [["items merged without an approving review", len(now["unapproved"]), len(prev["unapproved"])]]
+    if github:
+        rows += [["merged PRs", len(now["prs"]), len(prev["prs"])]]
+        rows += [[f"merged with CI {label}", *(sum(p["ci"] in states for p in q["prs"]) for q in (now, prev))]
+                 for label, states in (("never started", ("not started",)), ("red", ("red",)), ("missing", ("none",)))]
+        rows += [[f"fix PRs that repaired a PR of the {REWORK_DAYS} days before", *(sum(bool(p["repairs"]) for p in q["prs"]) for q in (now, prev))]]
+    rows += [[f"rejected because of `{c}`", now["causes"].get(c, 0), prev["causes"].get(c, 0)] for c in insights.CAUSES if now["causes"].get(c) or prev["causes"].get(c)]
+    L = ["## Quality control", insights.table(["measure", "now", "before"], rows)]
+    if not github:
+        L.append("CI and repairs after the merge are not shown: run with `--github`.\n")
+    if unreadable:
+        L.append(f"GitHub could not be read for: {', '.join(unreadable)}.\n")
+    return L
+
+
 def reverts(projects, lo):
     """{project: number of reverts on its integration branch since `lo`}."""
     counts = {os.path.basename(p): len([s for s in insights.integration_subjects(p, lo) if insights.REVERT_TITLE.search(s[1])]) for p in projects}
@@ -256,10 +352,10 @@ def findings(now, prev, asks, looping, stalled, handoffs, reverted, settings):
     for a in asks:
         if a["advice"].startswith("can be opened"):
             out.append(("choice", f"`{a['class']}`: {a['asked']} prompts, no rejection, {a['wait_min']} min of waiting", a["advice"] + " (your decision, per project)"))
-    return sorted(out, key=lambda f: ("high", "medium", "choice").index(f[0]))
+    return sorted(out, key=lambda f: SEVERITIES.index(f[0]))
 
 
-def render(days, now_ts, projects, now, prev, asks, looping, stalled, handoffs, found):
+def render(days, now_ts, projects, now, prev, asks, looping, stalled, handoffs, found, quality=()):
     L = [f"# Team health, {now_ts:%Y-%m-%d}: last {days} days against the {BASELINE_DAYS} before",
          f"Projects: {', '.join(os.path.basename(p) for p in projects) or 'none'}\n", "## Findings"]
     L += [f"{n}. **{sev}**: {what}. Do: {do}." for n, (sev, what, do) in enumerate(found, 1)] or ["Nothing crossed a threshold."]
@@ -271,6 +367,7 @@ def render(days, now_ts, projects, now, prev, asks, looping, stalled, handoffs, 
             ["passed the first review (items)", f"{pct(now['first_pass'])} ({now['reviewed_items']})", f"{pct(prev['first_pass'])} ({prev['reviewed_items']})"],
             ["lead requests above 250k context", pct(now["big_context"]), pct(prev["big_context"])]]
     L += ["\n## Numbers", insights.table(["measure", "now", "before"], rows)]
+    L += quality
     if handoffs["handoffs"] or handoffs["exact_waits"]:
         L.append(f"Live log: {handoffs['handoffs']} handoffs, {pct(handoffs['complete'])} complete; {handoffs['exact_waits']} answered prompts "
                  f"waited {handoffs['exact_wait_h']} h in total, without run time.\n")
@@ -292,6 +389,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--days", type=int, default=4)
     ap.add_argument("--project", action="append", help="project path (repeatable; default: every project with a team config)")
+    ap.add_argument("--github", action="store_true", help="also read merged PRs and their CI with `gh` (read-only)")
     ap.add_argument("--projects-root", default=os.path.expanduser("~/.claude/projects"))
     args = ap.parse_args(argv)
     if args.days < 1:
@@ -307,15 +405,23 @@ def main(argv=None):
     asks = approvals(events, oldest, settings)
     looping, stalled = items_not_passing(sessions, agents, now_ts)
     handoffs = handoff_stats(projects, mid)
-    found = findings(now, prev, asks, looping, stalled, handoffs, reverts(projects, mid), settings)
-    report = render(args.days, now_ts, projects, now, prev, asks, looping, stalled, handoffs, found)
+    aliases = {os.path.basename(p): insights.item_aliases(p, oldest) for p in projects}
+    log = [e for p in projects for e in live.read_events(live.live_dir(p))]
+    with ThreadPoolExecutor(4) as pool:
+        prs = dict(zip(projects, pool.map(lambda p: insights.merged_prs(p, oldest - timedelta(days=REWORK_DAYS)), projects))) if args.github else {}
+    quality = [{"causes": cause_counts(log, a, b), "unapproved": merged_without_approval(sessions, agents, aliases, a, b),
+                "prs": [r for rows in prs.values() for r in rows or [] if a <= r["merged"] < b]} for a, b in ((mid, now_ts), (oldest, mid))]
+    found = findings(now, prev, asks, looping, stalled, handoffs, reverts(projects, mid), settings) + quality_findings(**quality[0])
+    found.sort(key=lambda f: SEVERITIES.index(f[0]))
+    report = render(args.days, now_ts, projects, now, prev, asks, looping, stalled, handoffs, found,
+                    quality_section(*quality, args.github, [os.path.basename(p) for p, rows in prs.items() if rows is None]))
     out = os.path.join(live.data_dir(), "health", now_ts.strftime("%Y%m%d-%H%M%S"))
     os.makedirs(out, mode=0o700, exist_ok=True)
     with open(os.path.join(out, "report.md"), "w", encoding="utf-8") as fh:
         fh.write(report + "\n")
     with open(os.path.join(out, "numbers.json"), "w", encoding="utf-8") as fh:
         json.dump({"days": args.days, "projects": projects, "now": now, "before": prev, "approvals": asks, "looping": looping,
-                   "stalled": stalled, "handoffs": handoffs}, fh, indent=2)
+                   "stalled": stalled, "handoffs": handoffs, "quality": dict(zip(("now", "before"), quality))}, fh, indent=2, default=str)
     print(report + f"\n\nSaved in {out}")
     return 0
 

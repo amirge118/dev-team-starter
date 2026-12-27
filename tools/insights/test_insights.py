@@ -168,6 +168,16 @@ class RoundTests(unittest.TestCase):
                            self.text(90, "c", "VERDICT: APPROVED")])
         self.assertEqual(got, (2, ["CHANGES REQUESTED", "APPROVED"]))
 
+    def test_a_closing_remark_does_not_replace_the_verdict(self):
+        got = self.rounds([self.text(1, "a", "VERDICT: APPROVED (T-1 fixes)"), self.text(9, "b", "The verdict above stands: **APPROVED**.")])
+        self.assertEqual(got, (1, ["APPROVED"]))
+
+    def test_verdict_lines_name_their_items(self):
+        text = "VERDICT: CHANGES REQUESTED (T-25, feat/T-25-x)\n**VERDICT: APPROVED** (PR #13)\nEarlier I wrote VERDICT: BLOCKED."
+        self.assertEqual(insights.verdict_lines(text), [("CHANGES REQUESTED", ["T-25"]), ("APPROVED", ["#13"])])
+        self.assertEqual(insights.verdict_lines("All good. VERDICT: APPROVED"), [("APPROVED", [])])
+        self.assertEqual(insights.verdict_lines("no verdict yet"), [])
+
     def test_a_message_in_the_middle_of_work_does_not_end_the_round(self):
         got = self.rounds([self.text(1, "a", "Looking"), assistant(2, "b", [tool_use("t", "Bash", {"command": "ls"})]), result(3, "t"),
                            coordinator(4, "also check X"), self.text(5, "c", "VERDICT: APPROVED")])
@@ -177,6 +187,7 @@ class RoundTests(unittest.TestCase):
         row = {"project": "p", "item": "T-1", "start": "1", "type": "qa-engineer", "est_cost_usd": 1.0, "rounds": 2,
                "verdicts": ["CHANGES REQUESTED", "APPROVED"]}
         item, = insights.item_rows([], [row])
+        self.assertEqual(item["first_verdicts"], {"qa-engineer": "CHANGES REQUESTED"})
         self.assertEqual((item["verdicts"], item["review_runs"], item["runs"]), (["CHANGES REQUESTED", "APPROVED"], 2, 1))
 
 
@@ -297,9 +308,11 @@ class CollectTests(Fixture):
         self.assertAlmostEqual(p["s"]["parallel_share"], 45 / 75, places=3)
 
     def test_first_pass_approval_share(self):
-        items = [{"verdicts": ["APPROVED"]}, {"verdicts": ["CHANGES REQUESTED", "APPROVED"]}, {"verdicts": []},
-                 {"verdicts": ["APPROVED", "APPROVED"]}]
-        self.assertAlmostEqual(insights.first_pass_share(items), 2 / 3, places=3)
+        ok, no = "APPROVED", "CHANGES REQUESTED"
+        items = [{"first_verdicts": {"qa-engineer": ok}}, {"first_verdicts": {"qa-engineer": no}}, {"first_verdicts": {}},
+                 {"first_verdicts": {"security-reviewer": ok, "qa-engineer": no}},      # one reviewer's yes does not hide the other's no
+                 {"first_verdicts": {"security-reviewer": ok, "qa-engineer": ok}}]
+        self.assertAlmostEqual(insights.first_pass_share(items), 2 / 4, places=3)
 
     def test_github_quality_from_prs_and_ci(self):
         prs = [
@@ -344,6 +357,26 @@ class CollectTests(Fixture):
         q = insights.github_quality(["/p"], datetime(2026, 12, 9, tzinfo=timezone.utc), gh=fake_gh)
         # only #2 is reworked (#5 fixes its own file); shared docs, tests and styles.css (4 PRs) do not count
         self.assertEqual(q["Q3_rework_share"], round(1 / 5, 3))
+
+    def test_merged_prs_with_their_ci_state_and_the_prs_they_repair(self):
+        def check(conclusion, run):
+            return {"name": "ci", "conclusion": conclusion, "detailsUrl": f"https://github.com/o/r/actions/runs/{run}/job/9"}
+
+        def pr(n, title, day, rollup, path):
+            return {"number": n, "title": title, "mergedAt": f"2026-12-{day}T10:00:00Z", "files": [{"path": path}], "statusCheckRollup": rollup}
+        prs = [pr(1, "feat: a", 10, [check("SUCCESS", 1), check("SKIPPED", 1)], "a.py"), pr(2, "fix: a again", 12, [check("FAILURE", 2)], "a.py"),
+               pr(3, "feat: b", 12, [check("FAILURE", 3)], "b.py"), pr(4, "feat: c", 12, [], "c.py"), pr(5, "fix: a late", 25, [check("", 5)], "a.py")]
+
+        def fake_gh(args, cwd):
+            if args[0] == "repo":
+                return {"nameWithOwner": "o/r", "defaultBranchRef": {"name": "main"}}
+            if args[0] == "pr":
+                return prs
+            return {"jobs": [{"steps": [] if "/runs/3/" in args[1] else [{"conclusion": "failure"}]}]}
+        rows = insights.merged_prs("/p", datetime(2026, 12, 9, tzinfo=timezone.utc), gh=fake_gh)
+        self.assertEqual({r["number"]: r["ci"] for r in rows}, {1: "green", 2: "red", 3: "not started", 4: "none", 5: "pending"})
+        self.assertEqual({r["number"]: r["repairs"] for r in rows if r["repairs"]}, {2: [1]})
+        self.assertIsNone(insights.merged_prs("/p", None, gh=lambda args, cwd: None))
 
     def test_ci_runs_that_never_started_are_not_failures(self):
         runs = [{"databaseId": 1, "conclusion": "success", "createdAt": "2026-12-11T00:00:00Z"},

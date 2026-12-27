@@ -79,7 +79,7 @@ Agents do the specialist work in their own context; a subagent cannot start othe
   - a reminder when the team health check hasn't run for 3 days.
 - **Live log** (`hooks/scripts/team_log.py`), only in projects with a team config:
   - Records when an agent starts and ends, and how long each approval prompt waited, without the run time of the command. It stores the kind of command, not the command.
-  - Checks that a team agent ends with a complete `handoff` block (playbook section 3b), sends it back once if not, and stores the full report per item, so the next agent reads the original instead of a summary.
+  - Checks that a team agent ends with a complete `handoff` block (playbook section 3b), sends it back once if not, and stores the full report per item, so the next agent reads the original instead of a summary. A review that requests changes must also name its causes, which the health check counts.
   - Shows a desktop notification when a prompt is still open after 5 and after 30 minutes (macOS, or `notify-send` on Linux). A long command that was already approved looks the same until it ends.
   - Writes to `~/.dev-team-insights/live/` on this computer, readable by you alone. Nothing is sent anywhere. Delete the folder to clear it.
 - Requires `python3`. If Python is missing or the script errors, the hooks fail open with a message on stderr; they never block every tool.

@@ -169,6 +169,16 @@ def required_fields(role: str) -> tuple:
     return BASE_FIELDS
 
 
+def parse_causes(value: str) -> dict:
+    """`stale-docs 2 (README), weak-test` as {"stale-docs": 2, "weak-test": 1}."""
+    out = {}
+    for part in re.split(r"[,;\n]", re.sub(r"\([^)]*\)", "", value or "")):
+        m = re.match(r"\s*(?:-\s*)?`?([a-z][a-z-]*)`?[\s:=x]*(\d+)?", part.lower())
+        if m and m.group(1) != "none":
+            out[m.group(1)] = out.get(m.group(1), 0) + int(m.group(2) or 1)
+    return out
+
+
 def handoff_problems(role: str, fields: dict) -> list:
     problems = [f for f in required_fields(role) if not fields.get(f)]
     result = fields.get("result", "").lower()
@@ -176,6 +186,12 @@ def handoff_problems(role: str, fields: dict) -> list:
         problems.append("result (one of: " + ", ".join(sorted(RESULTS)) + ")")
     if result in ("blocked", "partial") and not fields.get("needs"):
         problems.append("needs (what is missing, and from whom)")
+    if role in REVIEWERS and result == "changes-requested":
+        known, given = insights().CAUSES, parse_causes(fields.get("causes", ""))
+        unknown = [c for c in given if c not in known]
+        if unknown or not given:
+            problems.append("causes (" + (f"unknown: {', '.join(unknown)}; " if unknown else "") + "for each finding that made you request "
+                            "changes, what would have prevented it, as `code count`; codes: " + ", ".join(known) + ")")
     return problems
 
 
@@ -236,8 +252,10 @@ def on_agent_stop(base, project, event):
         return None
     path = os.path.join(folder, datetime.now().strftime("%Y%m%dT%H%M%S-%f") + suffix)
     write_private(path, report)
+    known = insights().CAUSES
+    causes = {c: n for c, n in parse_causes(fields.get("causes", "")).items() if c in known}
     record(base, project, event, "agent_stop", item=item, result=fields.get("result", "").lower(), complete=not problems,
-           report=path)
+           report=path, **({"causes": causes} if causes else {}))
     return None
 
 

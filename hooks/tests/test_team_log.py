@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -90,6 +91,24 @@ class Handoff(Base):
         self.assertIn("item", self.stop("qa-engineer", "VERDICT: APPROVED")["reason"])
         self.assertIn("result (one of", self.stop("qa-engineer", GOOD_QA.replace("approved\n", "looks fine\n"))["reason"])
         self.assertIn("needs", self.stop("backend-developer", GOOD_DEV.replace("result: done", "result: blocked"))["reason"])
+
+    def test_a_rejection_names_known_causes_and_they_are_counted(self):
+        rejected = GOOD_QA.replace("VERDICT: APPROVED", "VERDICT: CHANGES REQUESTED").replace("result: approved", "result: changes-requested")
+        reason = self.stop("qa-engineer", rejected)["reason"]
+        self.assertIn("causes", reason)
+        self.assertIn("stale-docs", reason)                       # the request lists the codes to choose from
+        self.assertIn("typo", self.stop("qa-engineer", rejected.replace("next:", "causes: typo 2\nnext:"))["reason"])
+        self.assertEqual(self.stop("qa-engineer", rejected.replace("next:", "causes: none\nnext:"))["decision"], "block")
+        self.assertIsNone(self.stop("qa-engineer", rejected.replace("next:", "causes: stale-docs 2 (README, ADR), weak-test\nnext:")))
+        self.assertEqual(self.log()[-1]["causes"], {"stale-docs": 2, "weak-test": 1})
+        self.assertIsNone(self.stop("qa-engineer", GOOD_QA))       # an approval needs no causes
+        self.assertNotIn("causes", self.log()[-1])
+
+    def test_the_cause_codes_in_the_playbook_are_the_ones_the_hook_accepts(self):
+        root = os.path.dirname(os.path.dirname(os.path.dirname(SCRIPT)))
+        with open(os.path.join(root, "skills", "team-playbook", "references", "review-causes.md"), encoding="utf-8") as fh:
+            codes = re.findall(r"^\| `([a-z-]+)` \|", fh.read(), re.M)
+        self.assertEqual(codes, list(team_log.insights().CAUSES))
 
     def test_other_agents_are_never_sent_back(self):
         self.assertIsNone(self.fire("SubagentStop", agent_id="x", agent_type="Explore", last_assistant_message="hi"))
