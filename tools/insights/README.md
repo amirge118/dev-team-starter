@@ -58,6 +58,17 @@ Its section "Quality control" holds:
 - **Causes of rejection**: the handoff field `causes` (`skills/team-playbook/references/review-causes.md`), from the live log, since plugin 1.14.0.
 - With `--github`: the CI state of each merged PR (green, red, never started, missing) and `fix` PRs that touch the code files of a PR merged in the 7 days before.
 
+## Every morning: `daily.py`
+```bash
+python3 -I tools/insights/daily.py [--day 2026-12-26] [--gh-user NAME]
+python3 -I tools/insights/daily.py --install 08:00 [--gh-user NAME]     # macOS LaunchAgent; --uninstall removes it
+python3 -I -B tools/insights/test_daily.py
+```
+A one-page report in Hebrew on yesterday: what needs attention, what went well, quality, cost with the lead included, handoffs and waits, merges. It uses no model. Reports are in `~/.dev-team-insights/daily/`, and `latest.html` is the newest. Days missed since the last report are filled in, up to 7. It holds the facts of one day; trends are in `health.py`.
+- Cost counts the requests made on that day, at list price. "Usual" is the median run of the same agent type in the 14 days before, and a resumed run can hold several rounds.
+- An item appears on the day of its last `gh pr merge`, so an item with several PRs appears once.
+- The job runs from this checkout: on a branch without `daily.py` it fails, and `run.log` says so.
+
 ## Right now: `live.py`
 `python3 -I tools/insights/live.py [--project ~/Dev/x [--item T-12]]` shows open approval prompts, running and quiet agents, and the last handoffs. It reads the log of `hooks/scripts/team_log.py`, which starts with the first session after plugin 1.13.0.
 

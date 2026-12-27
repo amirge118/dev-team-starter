@@ -644,6 +644,7 @@ def analyze_file(path, project, session_id, actor, agent_id=""):
     cost = None
     reports, handbacks = [], {}   # the agent's reports, one per round; handback calls that have no result yet
     last_text, reported, prev_type = "", False, ""
+    usage_log = []                # (time, model, tokens) of every request, for the cost of one day
     contexts = []                 # tokens in context per model request (input + cache read + cache write)
     cache_rewrites = []           # requests that re-wrote the context after the prompt cache expired
     last_trigger, prev_req = "user", None
@@ -673,7 +674,8 @@ def analyze_file(path, project, session_id, actor, agent_id=""):
             usage = msg.get("usage")
             if usage and mid not in seen_msg:
                 seen_msg.add(mid)
-                c = tokens[msg.get("model") or "?"]
+                c = Counter()
+                usage_log.append((ts, msg.get("model") or "?", c))
                 cw = usage.get("cache_creation_input_tokens") or 0
                 split = usage.get("cache_creation") if isinstance(usage.get("cache_creation"), dict) else {}
                 w1h = split.get("ephemeral_1h_input_tokens") or 0
@@ -682,6 +684,7 @@ def analyze_file(path, project, session_id, actor, agent_id=""):
                 c["cache_read"] += usage.get("cache_read_input_tokens") or 0
                 c["cache_create_1h"] += w1h
                 c["cache_create_5m"] += max(cw - w1h, 0)
+                tokens[msg.get("model") or "?"].update(c)
                 if contexts and cw >= REWRITE_MIN_TOKENS and cw > (usage.get("cache_read_input_tokens") or 0):
                     cache_rewrites.append({"ts": ts, "model": msg.get("model") or "?", "tokens": cw, "tokens_1h": w1h,
                                            "idle_s": (ts - prev_req).total_seconds() if ts and prev_req else None,
@@ -848,7 +851,7 @@ def analyze_file(path, project, session_id, actor, agent_id=""):
         "first": first, "last": last, "active_s": active, "tokens": tokens, "events": events,
         "spawns": spawns, "skills": skills, "tool_calls": len(uses), "tool_errors": tool_errors,
         "api_errors": api_errors, "compactions": compactions, "cache_rewrites": cache_rewrites, "efforts": efforts, "modes": modes, "cost": cost,
-        "rounds": max(len(reports), 1), "verdicts": verdicts, "verdict": verdicts[-1] if verdicts else "", "verdict_log": verdict_log,
+        "rounds": max(len(reports), 1), "verdicts": verdicts, "verdict": verdicts[-1] if verdicts else "", "verdict_log": verdict_log, "usage_log": usage_log,
         "contexts": contexts, "call_classes": call_classes, "prs_created": prs_created, "prs_merged": prs_merged,
     }
 
@@ -935,7 +938,7 @@ def summarize_session(main, subs, rates, history=()):
             "est_cost_usd": round(est, 3) if est is not None else None,
             "tool_calls": a["tool_calls"], "tool_errors": a["tool_errors"],
             "hook_asks": sum(1 for e in a["events"] if e["kind"] == "hook_ask"), "verdict": a["verdict"],
-            "verdicts": a["verdicts"], "_verdict_log": a["verdict_log"], "rounds": a["rounds"],
+            "verdicts": a["verdicts"], "_verdict_log": a["verdict_log"], "_usage": a["usage_log"], "rounds": a["rounds"],
             "finished": meta.get("finished"),
         })
 
@@ -1020,6 +1023,7 @@ def summarize_session(main, subs, rates, history=()):
         "api_errors": main["api_errors"] + sum(a["api_errors"] for a in subs),
         "compactions": main["compactions"], "permission_modes": " ".join(sorted(main["modes"])),
         "review_spawns": sum(v for t, v in spawn_types.items() if t in REVIEW_TYPES),
+        "_usage": main["usage_log"],
         "_spawns": [{**s, "verdict": verdict_by_spawn.get(s["tool_use_id"], ""),
                      "item": canonical_item(s["keys"], prs_created)} for s in main["spawns"]],
         "_prs_merged": {canonical_item([n], prs_created): ts for n, ts in prs_merged.items()},

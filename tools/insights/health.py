@@ -206,6 +206,16 @@ def items_not_passing(sessions, agents, now):
     return looping, stalled
 
 
+def merged_items(sessions, aliases):
+    """{(project, item): time of its first merge}, with PR numbers and second names mapped to the item."""
+    merged = {}
+    for s in sessions:
+        for key, when in s["_prs_merged"].items():
+            for item in aliases.get(s["project"], {}).get(key, [key]):
+                merged[(s["project"], item)] = min(when, merged.get((s["project"], item), when))
+    return merged
+
+
 def merged_without_approval(sessions, agents, aliases, lo, hi):
     """Items a developer agent built that were merged in the period although the last review before the merge was not an approval."""
     def items_of(project, keys):
@@ -221,12 +231,7 @@ def merged_without_approval(sessions, agents, aliases, lo, hi):
             named = [v for v, keys in lines if item in with_siblings(run["project"], items_of(run["project"], keys))]
             yield when, (named or [lines[0][0]])[0]
 
-    merged, runs = {}, defaultdict(list)
-    for s in sessions:
-        for key, when in s["_prs_merged"].items():
-            for item in items_of(s["project"], [key]):
-                known = merged.get((s["project"], item))
-                merged[(s["project"], item)] = min(when, known) if known else when
+    merged, runs = merged_items(sessions, aliases), defaultdict(list)
     for a in agents:
         keys = [a["item"]] if a["type"] in BUILDERS else [a["item"], *a["issue_keys"].split()] if a["type"] in insights.REVIEW_TYPES else []
         items = items_of(a["project"], keys)
