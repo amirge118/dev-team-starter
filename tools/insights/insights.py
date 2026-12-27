@@ -423,10 +423,15 @@ def ci_state(checks, cwd, repo, gh=gh_json):
 def merged_prs(project, since, gh=gh_json, rework_days=7):
     """The PRs merged since then, oldest first, each with its CI state and the PRs it repairs: earlier ones, merged at most
     `rework_days` before, whose code files this `fix` PR touches again. None when GitHub cannot be read."""
+    def read(args):
+        """A second try: the list of a busy repository is a heavy query that GitHub sometimes drops."""
+        first = gh(args, cwd)
+        return gh(args, cwd) if first is None else first
+
     cwd = os.path.abspath(os.path.expanduser(project))
-    repo = gh(["repo", "view", "--json", "nameWithOwner,defaultBranchRef"], cwd)
-    prs = gh(["pr", "list", "--state", "merged", "--limit", "300", "--search", f"merged:>={since:%Y-%m-%d}",
-              "--json", "number,title,mergedAt,files,statusCheckRollup"], cwd) if repo else None
+    repo = read(["repo", "view", "--json", "nameWithOwner,defaultBranchRef"])
+    prs = read(["pr", "list", "--state", "merged", "--limit", "300", "--search", f"merged:>={since:%Y-%m-%d}",
+                "--json", "number,title,mergedAt,files,statusCheckRollup"]) if repo else None
     if prs is None:
         return None
     prs = sorted((p for p in prs if parse_ts(p.get("mergedAt"))), key=lambda p: parse_ts(p["mergedAt"]))
@@ -776,6 +781,7 @@ def analyze_file(path, project, session_id, actor, agent_id=""):
         reports += [(last, r) for r in list(handbacks.values())[-1:] or ([last_text] if last_text else [])]
     verdict_log = [(when.isoformat() if when else "", lines) for when, r in reports if (lines := verdict_lines(r))]
     verdicts = [lines[0][0] for _, lines in verdict_log]
+    rejections = [(when.isoformat(), redact_text(r)) for when, r in reports if when and any(v not in ("APPROVED", "GO") for v, _ in verdict_lines(r))]
 
     # ---- friction events
     base = {"project": project, "session": session_id, "actor": actor, "agent_id": agent_id}
@@ -852,6 +858,7 @@ def analyze_file(path, project, session_id, actor, agent_id=""):
         "spawns": spawns, "skills": skills, "tool_calls": len(uses), "tool_errors": tool_errors,
         "api_errors": api_errors, "compactions": compactions, "cache_rewrites": cache_rewrites, "efforts": efforts, "modes": modes, "cost": cost,
         "rounds": max(len(reports), 1), "verdicts": verdicts, "verdict": verdicts[-1] if verdicts else "", "verdict_log": verdict_log, "usage_log": usage_log,
+        "rejections": rejections,
         "contexts": contexts, "call_classes": call_classes, "prs_created": prs_created, "prs_merged": prs_merged,
     }
 
@@ -939,6 +946,7 @@ def summarize_session(main, subs, rates, history=()):
             "tool_calls": a["tool_calls"], "tool_errors": a["tool_errors"],
             "hook_asks": sum(1 for e in a["events"] if e["kind"] == "hook_ask"), "verdict": a["verdict"],
             "verdicts": a["verdicts"], "_verdict_log": a["verdict_log"], "_usage": a["usage_log"], "rounds": a["rounds"],
+            "_rejections": a["rejections"],
             "finished": meta.get("finished"),
         })
 

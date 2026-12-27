@@ -20,6 +20,7 @@ A generic AI software team for Claude Code. Each project tailors it through one 
 | Skill | `team-lite` | Fast path for small changes: one item → one dev → QA (+ security) → merge |
 | Skill | `team-status` | Read-only progress report from the configured tracker, GitHub and deployments |
 | Skill | `team-health` | Every few days: approval waits, items that keep failing review or never merge, rising agent cost and time, and which approvals the data allows to open |
+| Skill | `team-weekly` | Once a week, only when you type `/team-weekly`: this week against the last one, up to three improvements based on what reviewers rejected, and whether the earlier ones helped |
 | Skill | `project-setup` | Creates or syncs `.claude/dev-team.json`, the project `.mcp.json`, `docs/STATUS.md` and tracker scaffolding |
 | Skill | `project-adopt` | Onboards an existing codebase: read-only scan, baseline, as-is architecture, security and test audits, backlog |
 | Skill | `team-playbook` | Shared rules, the config reference, adapters (`trackers/`, `integrations/`, `stacks/`) and templates |
@@ -30,7 +31,7 @@ A generic AI software team for Claude Code. Each project tailors it through one 
 | Agent | `scout` | Cheap read-only lookups for the team-lead (Haiku, low effort, no CLAUDE.md): one question, a short answer with file paths |
 | Agent | `devops-engineer` | Repo, CI/CD, environments, releases (`sonnet`) |
 | Hooks | `hooks/hooks.json` | Safety guard, secret scan on commit, config-drift report at session start, live log of agents, approval waits and handoffs |
-| Tools | `tools/insights/` | Reads the Claude Code transcripts of projects that use the plugin: approval prompts, blockers, time and cost per session and agent (see `docs/IMPROVEMENT_PLAN.md`). `health.py` compares the last days with the two weeks before; `live.py` shows what runs and waits now |
+| Tools | `tools/insights/` | Reads the Claude Code transcripts of projects that use the plugin: approval prompts, blockers, time and cost per session and agent (see `docs/IMPROVEMENT_PLAN.md`). `health.py` compares the last days with the two weeks before; `live.py` shows what runs and waits now; `daily.py` and `weekly.py` write one-page reports in Hebrew |
 | Evals | `evals/` | Eight routing and behavior cases for `claude plugin eval` |
 
 ## Per-project adaptation

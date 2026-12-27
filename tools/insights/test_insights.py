@@ -377,6 +377,9 @@ class CollectTests(Fixture):
         self.assertEqual({r["number"]: r["ci"] for r in rows}, {1: "green", 2: "red", 3: "not started", 4: "none", 5: "pending"})
         self.assertEqual({r["number"]: r["repairs"] for r in rows if r["repairs"]}, {2: [1]})
         self.assertIsNone(insights.merged_prs("/p", None, gh=lambda args, cwd: None))
+        dropped = [1]
+        flaky = insights.merged_prs("/p", datetime(2026, 12, 9, tzinfo=timezone.utc), gh=lambda args, cwd: dropped.pop() and None if args[0] == "pr" and dropped else fake_gh(args, cwd))
+        self.assertEqual(flaky, rows)
 
     def test_ci_runs_that_never_started_are_not_failures(self):
         runs = [{"databaseId": 1, "conclusion": "success", "createdAt": "2026-12-11T00:00:00Z"},

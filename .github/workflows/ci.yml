@@ -29,3 +29,5 @@ jobs:
         run: python3 -I -B tools/insights/test_health.py
       - name: Daily report tests
         run: python3 -I -B tools/insights/test_daily.py
+      - name: Weekly report tests
+        run: python3 -I -B tools/insights/test_weekly.py

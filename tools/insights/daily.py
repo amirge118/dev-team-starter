@@ -109,6 +109,7 @@ def day_facts(sessions, agents, log, aliases, prs, pending, rates, lo, hi):
             "unapproved": health.merged_without_approval(sessions, agents, aliases, lo, hi),
             "first_passed": passed, "first_failed": sorted(set(reviewed) - set(passed)),
             "review_rounds": {k: n for k, n in sorted(rounds.items()) if n}, "causes": health.cause_counts(log, lo, hi),
+            "explained": sum(bool(e.get("causes")) for e in today), "cited": Counter(c for e in today for c in e.get("causes") or {}),
             "returned": sum(e.get("event") == "handoff_returned" for e in today), "handoffs": len(stops), "incomplete": stops.count(False),
             "waits": len(waits), "wait_h": round(sum(waits) / 3600, 1), "long_waits": sum(w > LONG_WAIT_S for w in waits),
             "longest_wait_min": round(max(waits, default=0) / 60),
@@ -193,10 +194,22 @@ h1{font-size:1.5rem;margin-bottom:0}h2{font-size:1.1rem;margin:1.6rem 0 .3rem}ul
 .scroll{overflow-x:auto}table{border-collapse:collapse;width:100%}td,th{text-align:start;padding:.3rem .5rem;border-bottom:1px solid #8884;vertical-align:top}"""
 
 
-def render(f, day, github, unreadable=()):
-    def section(title, lines, css=""):
-        return f'<section class="{css}"><h2>{title}</h2><ul>' + "".join(f"<li>{x}</li>" for x in lines) + "</ul></section>" if lines else ""
+def section(title, lines, css=""):
+    return f'<section class="{css}"><h2>{title}</h2><ul>' + "".join(f"<li>{x}</li>" for x in lines) + "</ul></section>" if lines else ""
 
+
+def spender_table(f):
+    rows = "".join(f"<tr><td>{role(s['who'])}</td><td>{task(s)}</td><td>עלה {s['cost']:.2f}$</td>"
+                   f"<td>{'פי ' + format(s['times'], 'g') if s['times'] else 'אין השוואה'}</td></tr>" for s in f["spenders"][:TOP_SPENDERS])
+    return '<div class="scroll"><table><tr><th>מי</th><th>מה</th><th>עלות</th><th>לעומת הרגיל</th></tr>' + rows + "</table></div>" if rows else ""
+
+
+def page(title, body):
+    return (f'<!doctype html><html lang="he" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
+            f"<title>{title}</title><style>{STYLE}</style><body>" + "\n".join(b for b in body if b) + "</body></html>\n")
+
+
+def render(f, day, github, unreadable=()):
     body = [f"<h1>דוח יומי: {day.day}.{day.month}.{day.year}</h1>", f'<p class="sum">{headline(f)}</p>']
     if worked(f) or f["pending"]:
         body.append(section("דורש תשומת לב", attention(f), "warn"))
@@ -213,10 +226,7 @@ def render(f, day, github, unreadable=()):
         agents_cost = f["cost"] - f["lead_cost"]
         body.append(section("עלות", [f"סך הכול {money(f)} לפי מחירון: מוביל {f['lead_cost']:.0f}$, סוכנים {agents_cost:.0f}$"]
                             + (["חסר מחיר לאחד המודלים, ולכן הסכום חלקי"] if f["cost_partial"] else [])))
-        rows = "".join(f"<tr><td>{role(s['who'])}</td><td>{task(s)}</td><td>עלה {s['cost']:.2f}$</td>"
-                       f"<td>{'פי ' + format(s['times'], 'g') if s['times'] else 'אין השוואה'}</td></tr>" for s in f["spenders"][:TOP_SPENDERS])
-        if rows:
-            body.append('<div class="scroll"><table><tr><th>מי</th><th>מה</th><th>עלות</th><th>לעומת הרגיל</th></tr>' + rows + "</table></div>")
+        body.append(spender_table(f))
         talk = [f"מסירות בין סוכנים: {f['handoffs']}, הוחזרו להשלמה: {f['returned']}, נשארו חסרות: {f['incomplete']}"] if f["handoffs"] or f["returned"] else ["לא נרשמו מסירות ביומן החי"]
         if f["waits"]:
             talk.append(f"אישורים: {f['waits']} בקשות חיכו יחד {f['wait_h']:g} שעות (כולל לילה), הארוכה ביותר {duration(f['longest_wait_min'])}")
@@ -228,8 +238,7 @@ def render(f, day, github, unreadable=()):
                 control.append(f"לא נקראו מ־{en('GitHub')}: " + ", ".join(en(p) for p in unreadable))
         body.append(section("בקרה", control))
         body.append('<p class="note">יום אחד מראה עובדות ולא מגמה. ביקורת שנעשתה מחוץ לסשנים לא נראית כאן.</p>')
-    return (f'<!doctype html><html lang="he" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
-            f"<title>דוח יומי {day.isoformat()}</title><style>{STYLE}</style><body>" + "\n".join(b for b in body if b) + "</body></html>\n")
+    return page(f"דוח יומי {day.isoformat()}", body)
 
 
 # ---------------------------------------------------------------- schedule
@@ -268,29 +277,44 @@ def schedule(at, gh_user):
     return res.returncode
 
 
-def write_reports(days, projects_root, gh_user, folder):
-    """Write the report of each day; returns the facts of the last one."""
+def has_remote(project):
+    return bool(subprocess.run(["git", "-C", os.path.expanduser(project), "remote"], capture_output=True, text=True, check=False).stdout.strip())
+
+
+def load(projects_root, gh_user, oldest, prs_since):
+    """Everything the reports read: transcripts since `oldest`, the live log, and GitHub merges since `prs_since`."""
     if gh_user:
         res = subprocess.run(["gh", "auth", "token", "--user", gh_user], capture_output=True, text=True, timeout=20, check=False)
         if res.returncode == 0:
             os.environ["GH_TOKEN"] = res.stdout.strip()          # for the read-only gh calls of this process
-    first, facts = day_bounds(days[0])[0], None
-    oldest = first - timedelta(days=HISTORY_DAYS)
     projects = health.discover_projects(projects_root)
     sessions, agents, _, _, rates = insights.collect(projects, projects_root, oldest)
     insights.add_git_merges(sessions, projects, oldest)
-    aliases = {os.path.basename(p): insights.item_aliases(p, oldest) for p in projects}
-    log = [e for p in projects for e in live.read_events(live.live_dir(p))]
-    pending = [{**e, "project": os.path.basename(p)} for p in projects for e in live.read_pending(live.live_dir(p))]
     with ThreadPoolExecutor(4) as pool:
-        prs = dict(zip(projects, pool.map(lambda p: insights.merged_prs(p, first - timedelta(days=health.REWORK_DAYS)), projects)))
-    unreadable = [os.path.basename(p) for p, rows in prs.items() if rows is None]
+        prs = dict(zip(projects, pool.map(lambda p: insights.merged_prs(p, prs_since), projects)))
+    unreadable = [os.path.basename(p) for p, rows in prs.items() if rows is None and has_remote(p)]
+    return {"projects": [os.path.basename(p) for p in projects], "sessions": sessions, "agents": agents, "rates": rates,
+            "aliases": {os.path.basename(p): insights.item_aliases(p, oldest) for p in projects},
+            "log": [{**e, "project": os.path.basename(p)} for p in projects for e in live.read_events(live.live_dir(p))],
+            "pending": [{**e, "project": os.path.basename(p)} for p in projects for e in live.read_pending(live.live_dir(p))],
+            "prs": [r for rows in prs.values() for r in rows or []], "github": any(rows is not None for rows in prs.values()), "unreadable": unreadable}
+
+
+def period_facts(data, lo, hi, project="", pending=False):
+    """day_facts for any period, of one project or of all."""
+    sessions, agents, log, prs = ([r for r in data[k] if project in ("", r["project"])] for k in ("sessions", "agents", "log", "prs"))
+    return day_facts(sessions, agents, log, data["aliases"], prs, data["pending"] if pending else [], data["rates"], lo, hi)
+
+
+def write_reports(days, projects_root, gh_user, folder):
+    """Write the report of each day; returns the facts of the last one."""
+    first, facts = day_bounds(days[0])[0], None
+    data = load(projects_root, gh_user, first - timedelta(days=HISTORY_DAYS), first - timedelta(days=health.REWORK_DAYS))
     for day in days:
-        facts = day_facts(sessions, agents, log, aliases, [r for rows in prs.values() for r in rows or []], pending if day == days[-1] else [],
-                          rates, *day_bounds(day))
-        page = render(facts, day, len(unreadable) < len(projects), unreadable)
+        facts = period_facts(data, *day_bounds(day), pending=day == days[-1])
+        text = render(facts, day, data["github"], data["unreadable"])
         for name in (f"{day.isoformat()}.html", "latest.html"):
-            team_log.write_private(os.path.join(folder, name), page)
+            team_log.write_private(os.path.join(folder, name), text)
     return facts
 
 

@@ -69,6 +69,19 @@ A one-page report in Hebrew on yesterday: what needs attention, what went well, 
 - An item appears on the day of its last `gh pr merge`, so an item with several PRs appears once.
 - The job runs from this checkout: on a branch without `daily.py` it fails, and `run.log` says so.
 
+## Every week: `weekly.py`
+```bash
+python3 -I tools/insights/weekly.py [--end 2026-12-26] [--gh-user NAME]     # about 40 seconds
+python3 -I tools/insights/weekly.py --improve "TITLE" --metric first-pass [--project NAME]
+python3 -I tools/insights/weekly.py --close 3 --outcome helped
+python3 -I -B tools/insights/test_weekly.py
+```
+The last 7 full days against the 7 before, as a Hebrew page in `~/.dev-team-insights/weekly/` and as text for the `team-weekly` skill, which also reads `<last day>-rejections.md`. The script uses no model; the skill does.
+- **A change counts** only with 10 cases or more in both weeks. A share must differ by more than noise explains (z ≥ 1.64, so about 1 in 10 equal metrics still shows a change), an average by 20%.
+- **`cause:<code>`** is the share of rejections that name this cause, among those that name any. It says nothing about how many rejections there were; `first-pass` and `review-rounds` do.
+- **Improvements** live in `~/.dev-team-insights/improvements.json`. The baseline is the 14 days before the start and is stored, because Claude Code deletes transcripts after 30 days. The start day itself is not counted, and the later value covers at most the last 28 days. The result shows a correlation: the size of the work and the model change too.
+- `--gh-user` defaults to the account the daily job was installed with.
+
 ## Right now: `live.py`
 `python3 -I tools/insights/live.py [--project ~/Dev/x [--item T-12]]` shows open approval prompts, running and quiet agents, and the last handoffs. It reads the log of `hooks/scripts/team_log.py`, which starts with the first session after plugin 1.13.0.
 
