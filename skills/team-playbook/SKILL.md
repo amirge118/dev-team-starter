@@ -66,8 +66,10 @@ These steps are part of the playbook and don't depend on any installed skill.
 2. For a bug, reproduce it with a failing test before fixing it. For new behavior, write the test first when it gives a clear signal.
 3. Test at the lowest level that proves the behavior: unit for logic; integration for storage, APIs and authorization; e2e only for a critical user flow.
 4. Make the smallest change that passes. Never weaken an assertion to get a pass. Change an existing test only when the requirement changed or the test is wrong, and say so in the handoff.
-5. While you work, run only the focused test (one file or one test name). Run the full suite and the rest of the gate `commands.*` once when the change is finished, and again only after a later change. Measured: a median of 7 test runs per backend run, up to 49, and about 16 hours of test time in 12 days.
-6. See the change work. If the project has `.claude/skills/verify/SKILL.md`, read it and follow it for the behavior you changed; otherwise run the changed page, endpoint or command yourself. Put what you observed in the handoff, not only that tests passed.
+5. Prove each test. For every behavior you added or changed, break that behavior in the code, run its focused test and see it fail, then restore the code by editing it back. A test you already saw fail before you wrote the code counts. If the test still passes, fix the test. List the results in the handoff field `proof`.
+6. While you work, run only the focused test (one file or one test name). Run the full suite and the rest of the gate `commands.*` once when the change is finished, and again only after a later change. Measured: a median of 7 test runs per backend run, up to 49, and about 16 hours of test time in 12 days.
+7. See the change work. If the project has `.claude/skills/verify/SKILL.md`, read it and follow it for the behavior you changed; otherwise run the changed page, endpoint or command yourself. Put what you observed in the handoff, not only that tests passed.
+8. Search the README, `docs/`, the help texts and the code comments for the names and the behavior you changed, and correct every statement that is now false. `docs/STATUS.md` belongs to the team-lead: name the line there instead of editing it. List the results in the handoff field `docs`.
 
 **Ready for review:** before a PR goes to QA, its author merges the integration branch into it and reruns the gate, as `references/git-workflow.md` describes.
 
@@ -82,6 +84,8 @@ branch: feat/T-12-slot-picker
 commit: abc1234
 synced: main @ 9f8e7d6
 checks: `npm test` pass; `npm run lint` pass; not run: e2e (no browser)
+proof: a taken slot is refused: removed the overlap check, `slots.test.ts` failed
+docs: `README.md` "Booking" updated; `docs/STATUS.md:31` still says slots can overlap
 findings: 1 major, 2 minor
 decisions: none
 assumptions: slots are in the shop's time zone
@@ -89,7 +93,7 @@ needs: none
 next: qa-engineer: review PR #42
 ```
 - **Everyone:** `item`, `result`, `checks`, `next`. `result` is `done`, `partial`, `blocked`, `approved` or `changes-requested`. `blocked` and `partial` also need `needs`: what is missing, and from whom.
-- **frontend-developer and backend-developer:** also `branch`, `commit` and `synced` (`references/git-workflow.md`, "Ready for review").
+- **frontend-developer and backend-developer:** also `branch`, `commit` and `synced` (`references/git-workflow.md`, "Ready for review"), and `proof` and `docs` (section 3a, steps 5 and 8). With `result: done`, a `none` in these two needs its reason: `none, only a label changed`.
 - **qa-engineer and security-reviewer:** also `findings`, counted by severity, and with `changes-requested` also `causes`: read `references/review-causes.md` for its codes. The `VERDICT:` line stays the first line of the report.
 - `checks` names each command with its result, and every check that could not run.
 
@@ -109,13 +113,13 @@ See `references/git-workflow.md`. In short:
 - The linked issue's acceptance criteria and failure case are met and demonstrated (a screenshot or video for UI), and nothing it lists as out of scope was added.
 - The branch was synced with the integration branch before the review (the handoff's `synced` field), the PR has no conflict, and the gate passed after the sync.
 - Every non-empty command in `commands.lint`, `typecheck`, `test` and `build` passes, and CI is green.
-- Tests are added: unit tests for logic, integration tests for server, data and authorization paths, and e2e tests for new user flows.
+- Tests are added: unit tests for logic, integration tests for server, data and authorization paths, and e2e tests for new user flows. Each new or changed behavior has a test that was seen failing without it (the handoff's `proof` field).
 - UI follows `docs/DESIGN.md`. If `modules.anti_generic_audit` is on (and the skill is installed), it passes the `redesign-existing-projects` audit. If `modules.design_intelligence` is on, it passes the `ui-ux-pro-max` priority rules. It is responsive, keyboard accessible and has no serious or critical axe violations.
 - Data changes ship as new migrations, with access rules (for example RLS) and regenerated types where the stack has them.
 - New boundaries validate their input and handle failure. New dependencies were approved by the user.
 - No secrets, no debug leftovers, no untyped escape hatches without a justification.
 - The change follows the project's own `CLAUDE.md` or `AGENTS.md`.
-- Docs are updated when behavior, env vars or the architecture changed.
+- Docs are updated when behavior, env vars or the architecture changed, and no document still describes the old behavior (the handoff's `docs` field).
 - QA approved. If the PR is security-relevant (see the team-lead's routing rules), the security reviewer approved too. The issue links the PR and is In Review; the team-lead moves it to Done after the merge.
 
 ## References (load on demand)

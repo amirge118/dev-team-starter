@@ -35,6 +35,12 @@ REVIEWERS = {"qa-engineer", "security-reviewer"}
 OTHERS = {"devops-engineer", "product-manager", "software-architect", "ux-ui-designer"}
 RESULTS = {"done", "partial", "blocked", "approved", "changes-requested"}
 BASE_FIELDS = ("item", "result", "checks", "next")
+EXPLAINED = {              # a finished developer fills these with facts; `none` needs its reason
+    "proof": "for each new or changed behavior, how you broke the code and which test then failed; if you have not done it, do it now; "
+             "`none, <reason>` when no behavior changed",
+    "docs": "the documents you updated because the change made them wrong; if you have not searched for them, do it now; "
+            "`none, searched for <words>` when nothing was wrong",
+}
 HANDOFF = re.compile(r"```handoff[ \t]*\n(.*?)\n[ \t]*```", re.S)
 FIELD = re.compile(r"^([a-z_]+):[ \t]*(.*)$")
 ITEM = re.compile(r"\b(?:GH-\d+|[A-Z][A-Z0-9]{0,9}-\d+)\b|#\d+")
@@ -163,7 +169,7 @@ def parse_handoff(text: str) -> dict:
 
 def required_fields(role: str) -> tuple:
     if role in BUILDERS:
-        return BASE_FIELDS + ("branch", "commit", "synced")
+        return BASE_FIELDS + ("branch", "commit", "synced", *EXPLAINED)
     if role in REVIEWERS:
         return BASE_FIELDS + ("findings",)
     return BASE_FIELDS
@@ -180,8 +186,13 @@ def parse_causes(value: str) -> dict:
 
 
 def handoff_problems(role: str, fields: dict) -> list:
-    problems = [f for f in required_fields(role) if not fields.get(f)]
     result = fields.get("result", "").lower()
+
+    def empty(field):
+        value = fields.get(field, "")
+        return not value or field in EXPLAINED and result == "done" and value.strip(" .`").lower() in ("none", "n/a")
+
+    problems = [f"{f} ({EXPLAINED[f]})" if f in EXPLAINED else f for f in required_fields(role) if empty(f)]
     if result and result not in RESULTS:
         problems.append("result (one of: " + ", ".join(sorted(RESULTS)) + ")")
     if result in ("blocked", "partial") and not fields.get("needs"):

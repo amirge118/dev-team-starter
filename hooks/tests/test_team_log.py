@@ -26,6 +26,8 @@ commit: abc1234
 synced: main @ 9f8e7d6
 checks: npm test pass
   npm run lint pass
+proof: double booking is refused: removed the overlap check, slots.test.ts failed
+docs: README.md "Booking" updated
 next: qa-engineer
 ```"""
 GOOD_QA = "VERDICT: APPROVED\n```handoff\nitem: PR #7\nresult: approved\nchecks: all pass\nfindings: none\nnext: team-lead\n```"
@@ -91,6 +93,24 @@ class Handoff(Base):
         self.assertIn("item", self.stop("qa-engineer", "VERDICT: APPROVED")["reason"])
         self.assertIn("result (one of", self.stop("qa-engineer", GOOD_QA.replace("approved\n", "looks fine\n"))["reason"])
         self.assertIn("needs", self.stop("backend-developer", GOOD_DEV.replace("result: done", "result: blocked"))["reason"])
+
+    def test_a_developer_says_how_the_tests_were_proven_and_which_documents_were_checked(self):
+        lines = {f: next(line for line in GOOD_DEV.splitlines() if line.startswith(f + ":")) for f in ("proof", "docs")}
+        for role in ("backend-developer", "frontend-developer"):
+            for field, line in lines.items():
+                missing = self.stop(role, GOOD_DEV.replace(line + "\n", ""))["reason"]
+                self.assertIn(field + " (", missing)                # the request explains the field to an agent that never read about it
+                for empty in ("none", "None.", "n/a", "`none`"):
+                    self.assertIn(field + " (", self.stop(role, GOOD_DEV.replace(line, f"{field}: {empty}"))["reason"], empty)
+                self.assertIsNone(self.stop(role, GOOD_DEV.replace(line, f"{field}: none, only a label changed; searched for \"Sumbit\"")))
+                self.assertIsNone(self.stop(role, GOOD_DEV.replace(line, f"{field}: none").replace("result: done", "result: blocked\nneeds: a key")))
+        self.assertIsNone(self.stop("qa-engineer", GOOD_QA))
+
+    def test_the_example_in_the_playbook_passes_the_check(self):
+        root = os.path.dirname(os.path.dirname(os.path.dirname(SCRIPT)))
+        with open(os.path.join(root, "skills", "team-playbook", "SKILL.md"), encoding="utf-8") as fh:
+            fields = team_log.parse_handoff(fh.read())
+        self.assertEqual(team_log.handoff_problems("backend-developer", fields), [])
 
     def test_a_rejection_names_known_causes_and_they_are_counted(self):
         rejected = GOOD_QA.replace("VERDICT: APPROVED", "VERDICT: CHANGES REQUESTED").replace("result: approved", "result: changes-requested")
