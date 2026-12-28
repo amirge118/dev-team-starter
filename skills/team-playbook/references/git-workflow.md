@@ -17,9 +17,9 @@ The author of the branch does this once, right before the handoff. A PR that con
 1. Commit your work, run `git fetch origin`, then `git merge origin/<integration>` in the work branch. Merge, don't rebase: a pushed branch that was rebased needs a force push, which is forbidden. If the worktree has no access to the remote, merge the local `<integration>` and say so in the handoff.
 2. Resolve each conflict so that both changes keep their intent. If you can't tell what the other change was for, stop and report it.
 3. Rerun the gate `commands.*` on the merged result.
-4. Fill in the handoff line `Synced with: <integration> @ <short sha>`.
+4. Fill in the handoff field `synced: <integration> @ <short sha>`.
 
-When you may not commit (`approvals.agents_commit_feature_branches` is false), don't merge. Compare `git diff --name-only HEAD...origin/<integration>` with the files you changed, and write `Synced with: not merged (agents may not commit); overlap: <files, or none>`.
+When you may not commit (`approvals.agents_commit_feature_branches` is false), don't merge. Compare `git diff --name-only HEAD...origin/<integration>` with the files you changed, and write `synced: not merged (agents may not commit); overlap: <files, or none>`.
 
 After that, sync again only when the PR shows a conflict or CI requires it, not every time the integration branch moves.
 

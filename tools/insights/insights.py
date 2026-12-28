@@ -27,10 +27,12 @@ import statistics
 import subprocess
 import sys
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 PLUGIN = "dev-team-starter"
 IDLE_CAP_S = 300          # a gap longer than this counts as idle, not work
+AGENT_CACHE_S = 290        # an agent's prompt cache lives 5 minutes; a longer step makes the next request write it again
 REWRITE_MIN_TOKENS = 40000  # a request that re-writes at least this much of its context (more than it reads) is a cache rewrite
 SLOW_RESULT_S = 20        # Edit/Write slower than this, with no hook ask: probable native prompt
 FAST_TOOLS = {"Edit", "Write", "NotebookEdit"}
@@ -76,6 +78,24 @@ VERDICT = re.compile(
 VERDICT_NORMAL = {"APPROVE": "APPROVED", "REQUEST CHANGES": "CHANGES REQUESTED",
                   "REQUESTED CHANGES": "CHANGES REQUESTED", "NO GO": "NO-GO"}
 
+# Why a review was rejected: the codes of the handoff field `causes` (playbook section 3b), and where a repeated one is fixed.
+CAUSES = {
+    "missed-requirement": "have the developer check each acceptance criterion and the failure case before the handoff",
+    "unclear-brief": "fix the work item card: goal, acceptance, failure case and out of scope",
+    "input-variant": "add a shared check of the resolved value, and tests with case, symlink, whitespace and encoding variants",
+    "edge-state": "name the failure, cancel, repeat and concurrent cases in the item's failure case",
+    "weak-test": "have the developer show each new test failing without the change, with data taken from a real run",
+    "stale-docs": "list the documents that describe the changed behavior in the brief",
+    "regression": "add a test for the behavior that broke",
+    "not-synced": "merge the integration branch before the review",
+    "access-gap": "put the denied paths into the acceptance criteria",
+    "design-gap": "compare the page with the design in the verify step",
+    "other": "read the reports; a repeated reason deserves its own code",
+}
+
+HANDBACK = "SubagentHandback"     # in auto mode an agent delivers its report through this tool, not as text
+COORDINATOR = "The coordinator sent a message"      # how a resumed agent sees the lead's next message
+
 
 def parse_verdict(text: str) -> str:
     """The review verdict in an agent's final text, normalized ("" when none)."""
@@ -86,14 +106,31 @@ def parse_verdict(text: str) -> str:
     return VERDICT_NORMAL.get(v, v)
 
 
+def verdict_lines(text):
+    """[(verdict, item keys named on its line)]: a review of several PRs has one verdict line for each."""
+    out = []
+    for line in (text or "").splitlines():
+        line = line.lstrip("*`#>- \t")
+        m = VERDICT.match(line)
+        if m:
+            out.append((parse_verdict(m.group(0)), issue_keys(line)))
+    first = parse_verdict(text)
+    return out or ([(first, [])] if first else [])
+
+
 # ---------------------------------------------------------------- helpers
+
+def redact_text(text):
+    """The text with likely secrets and email addresses replaced; line breaks stay."""
+    s = str(text or "")
+    for pat, rep in SECRET_PATTERNS:
+        s = pat.sub(rep, s)
+    return s
+
 
 def redact(text, limit=140):
     s = re.sub(r"\s*\n\s*", " ⏎ ", str(text or "")).strip()
-    s = re.sub(r"[ \t]+", " ", s)
-    for pat, rep in SECRET_PATTERNS:
-        s = pat.sub(rep, s)
-    return s[:limit]
+    return redact_text(re.sub(r"[ \t]+", " ", s))[:limit]
 
 
 def encode_project_path(path):
@@ -199,8 +236,10 @@ def command_category(tool, tool_input):
     if targets:
         return "rm -r (non-temp)"
     rest = re.sub(r"^(?:\s*cd\s+\S+\s*(?:&&|;)\s*)+", "", cmd.strip())
+    rest = re.sub(r"""^(?:\w+=(?:'[^']*'|"[^"]*"|[^\s'";]*)(?:\s*(?:&&|;)\s*|\s+))+""", "", rest)
     words = [w for w in re.split(r"\s+", rest) if w and "=" not in w and w not in ("rtk", "proxy", "&&", "sudo")]
-    return f"other:{words[0] if words else '?'}"
+    # A quoted or multi-line command can start with a piece of its own data: keep only what looks like a command name.
+    return f"other:{words[0]}" if words and re.fullmatch(r"[\w./-]{1,60}", words[0], re.A) else "other"
 
 
 def classify_result(text, is_error):
@@ -335,9 +374,9 @@ def parallelism(agents):
 
 
 def first_pass_share(items):
-    """Share of reviewed items whose first review verdict was APPROVED."""
-    reviewed = [i for i in items if i["verdicts"]]
-    return round(sum(1 for i in reviewed if i["verdicts"][0] == "APPROVED") / len(reviewed), 3) if reviewed else None
+    """Share of reviewed items that every reviewer (QA, security) approved in their first round."""
+    first = [set(i["first_verdicts"].values()) for i in items if i["first_verdicts"]]
+    return round(sum(v == {"APPROVED"} for v in first) / len(first), 3) if first else None
 
 
 def gh_json(args, cwd):
@@ -361,6 +400,53 @@ def rework_files(pr, hubs):
 
 
 FIX_TITLE = re.compile(r"^\s*fix(?:\([^)]*\))?!?:", re.I)
+
+
+def never_started(cwd, repo, run_id, gh=gh_json):
+    """True when no job of a CI run ever ran a step (e.g. billing or spending limit)."""
+    jobs = (gh(["api", f"repos/{repo.get('nameWithOwner')}/actions/runs/{run_id}/jobs"], cwd) or {}).get("jobs") or []
+    return bool(jobs) and not any(j.get("steps") for j in jobs)
+
+
+def ci_state(checks, cwd, repo, gh=gh_json):
+    """The CI of a merged PR: green, red, not started, pending or none."""
+    state = {(c.get("conclusion") or c.get("state") or "PENDING").upper(): c for c in checks or []}
+    if not state:
+        return "none"
+    if not set(state) <= {"SUCCESS", "SKIPPED", "NEUTRAL", "PENDING", "EXPECTED"}:
+        failed = [c for c in checks if (c.get("conclusion") or c.get("state") or "").upper() not in ("SUCCESS", "SKIPPED", "NEUTRAL", "", "PENDING", "EXPECTED")]
+        ids = [re.search(r"/runs/(\d+)", c.get("detailsUrl") or "") for c in failed]
+        return "not started" if all(ids) and all(never_started(cwd, repo, i, gh) for i in {m.group(1) for m in ids}) else "red"
+    return "green" if set(state) <= {"SUCCESS", "SKIPPED", "NEUTRAL"} else "pending"
+
+
+def merged_prs(project, since, gh=gh_json, rework_days=7):
+    """The PRs merged since then, oldest first, each with its CI state and the PRs it repairs: earlier ones, merged at most
+    `rework_days` before, whose code files this `fix` PR touches again. None when GitHub cannot be read."""
+    def read(args):
+        """A second try: the list of a busy repository is a heavy query that GitHub sometimes drops."""
+        first = gh(args, cwd)
+        return gh(args, cwd) if first is None else first
+
+    cwd = os.path.abspath(os.path.expanduser(project))
+    repo = read(["repo", "view", "--json", "nameWithOwner,defaultBranchRef"])
+    prs = read(["pr", "list", "--state", "merged", "--limit", "300", "--search", f"merged:>={since:%Y-%m-%d}",
+                "--json", "number,title,mergedAt,files,statusCheckRollup"]) if repo else None
+    if prs is None:
+        return None
+    prs = sorted((p for p in prs if parse_ts(p.get("mergedAt"))), key=lambda p: parse_ts(p["mergedAt"]))
+    touches = Counter(f.get("path") for p in prs for f in p.get("files") or [])
+    hubs = {f for f, n in touches.items() if n >= HUB_FILE_MIN_PRS}
+    with ThreadPoolExecutor(8) as pool:
+        states = list(pool.map(lambda p: ci_state(p.get("statusCheckRollup"), cwd, repo, gh), prs))
+    out = []
+    for p, ci in zip(prs, states):
+        at, files = parse_ts(p["mergedAt"]), rework_files(p, hubs)
+        repairs = [q["number"] for q in prs if q["number"] != p["number"] and FIX_TITLE.search(p.get("title") or "")
+                   and at - timedelta(days=rework_days) <= parse_ts(q["mergedAt"]) < at and files & rework_files(q, hubs)]
+        out.append({"project": os.path.basename(cwd), "number": p["number"], "title": p.get("title") or "", "merged": at,
+                    "ci": ci, "repairs": repairs})
+    return out
 
 
 def github_quality(projects, since, gh=gh_json, rework_days=7):
@@ -402,9 +488,8 @@ def github_quality(projects, since, gh=gh_json, rework_days=7):
             if parse_ts(r.get("createdAt")) and parse_ts(r["createdAt"]) >= parse_ts(since_s + "T00:00:00Z") \
                     and r.get("conclusion") in ("success", "failure"):
                 if r["conclusion"] == "failure" and r.get("databaseId"):
-                    jobs = (gh(["api", f"repos/{repo.get('nameWithOwner')}/actions/runs/{r['databaseId']}/jobs"], cwd) or {}).get("jobs") or []
-                    if jobs and not any(j.get("steps") for j in jobs):
-                        ci_not_started += 1        # no job ever ran (e.g. billing or spending limit): not a code failure
+                    if never_started(cwd, repo, r["databaseId"], gh):
+                        ci_not_started += 1        # not a code failure
                         continue
                 ci_done += 1
                 ci_failed += r["conclusion"] == "failure"
@@ -414,6 +499,82 @@ def github_quality(projects, since, gh=gh_json, rework_days=7):
             "Q4_main_ci_failure_share": round(ci_failed / ci_done, 3) if ci_done else None,
             "Q4_ci_runs_not_started": ci_not_started,
             "Q_github_skipped": skipped}
+
+
+PART_KEY = re.compile(r"\b([A-Z][A-Z0-9]{0,9}-\d+)[a-z]\b")            # T-65a is a part of T-65
+KEY_ALIAS = re.compile(r"\b([A-Z][A-Z0-9]{0,9}-\d+) \((GH-\d+)\)")       # a backlog row such as `V2-4 (GH-44)`
+MERGE_NUMBER = re.compile(r"\(#(\d+)\)\s*$|^Merge pull request #(\d+) ")
+DOCS_COMMIT = re.compile(r"^\s*docs(?:\(([^)]*)\))?!?:", re.I)
+
+
+def integration_subjects(project, since):
+    """[(time, commit subject)] of the integration branch, from the local git log; a `<name>/integration` branch counts too."""
+    cwd = os.path.abspath(os.path.expanduser(project))
+    try:
+        with open(os.path.join(cwd, ".claude", "dev-team.json"), encoding="utf-8") as fh:
+            branch = (json.load(fh).get("branches") or {}).get("integration") or "main"
+    except (OSError, ValueError, AttributeError):
+        branch = "main"
+
+    def git(*args):
+        try:
+            res = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=20)
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return res.stdout if res.returncode == 0 else ""
+
+    names = git("for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes/origin").split()
+    refs = [r for r in names if r in (branch, f"origin/{branch}") or r.endswith("/integration")]
+    lines = git("log", *refs, f"--since={since.isoformat()}", "--format=%cI%x09%s").splitlines() if refs else []
+    return [(parse_ts(when), subject) for when, _, subject in (line.partition("\t") for line in lines) if parse_ts(when)]
+
+
+def backlog_aliases(project):
+    try:
+        with open(os.path.join(os.path.abspath(os.path.expanduser(project)), "docs", "BACKLOG.md"), encoding="utf-8", errors="replace") as fh:
+            return KEY_ALIAS.findall(fh.read())
+    except OSError:
+        return []
+
+
+def item_aliases(project, since):
+    """{other name: item keys}: a PR number from the subject of its merge commit, and the second key of a backlog row."""
+    out = {b: [a] for a, b in backlog_aliases(project)}
+    for _, subject in integration_subjects(project, since):
+        number = MERGE_NUMBER.search(subject)
+        keys = [k for k in issue_keys(PART_KEY.sub(r"\1", subject)) if not k.startswith("#")]
+        if number and keys:
+            out["#" + (number.group(1) or number.group(2))] = keys
+    return out
+
+
+def git_merged_items(project, since):
+    """{item key: time} for items whose work reached the integration branch, also without `gh pr merge`.
+
+    A docs commit counts only when the item is its scope (`docs(T-7): ...`), because planning commits name many items.
+    """
+    out = {}
+    for ts, subject in integration_subjects(project, since):
+        docs = DOCS_COMMIT.match(subject)
+        for k in issue_keys(PART_KEY.sub(r"\1", (docs.group(1) or "") if docs else subject)):
+            if not k.startswith("#") and (k not in out or ts < out[k]):
+                out[k] = ts
+    for a, b in backlog_aliases(project):
+        if a in out or b in out:
+            out[a] = out[b] = min(t for t in (out.get(a), out.get(b)) if t)
+    return out
+
+
+def add_git_merges(sessions, projects, since):
+    """Count an item as merged when git shows it, also without a `gh pr merge` in the transcripts."""
+    first = {}
+    for s in sessions:
+        first.setdefault(s["project"], s)
+    for project in projects:
+        name = os.path.basename(os.path.abspath(os.path.expanduser(project)))
+        if name in first:
+            for item, ts in git_merged_items(project, since).items():
+                first[name]["_prs_merged"].setdefault(item, ts)
 
 
 def classify_call(name, inp):
@@ -486,7 +647,9 @@ def analyze_file(path, project, session_id, actor, agent_id=""):
     interrupts, api_errors, compactions, tool_errors = [], 0, 0, 0
     modes = Counter()
     cost = None
-    last_text = ""
+    reports, handbacks = [], {}   # the agent's reports, one per round; handback calls that have no result yet
+    last_text, reported, prev_type = "", False, ""
+    usage_log = []                # (time, model, tokens) of every request, for the cost of one day
     contexts = []                 # tokens in context per model request (input + cache read + cache write)
     cache_rewrites = []           # requests that re-wrote the context after the prompt cache expired
     last_trigger, prev_req = "user", None
@@ -516,7 +679,8 @@ def analyze_file(path, project, session_id, actor, agent_id=""):
             usage = msg.get("usage")
             if usage and mid not in seen_msg:
                 seen_msg.add(mid)
-                c = tokens[msg.get("model") or "?"]
+                c = Counter()
+                usage_log.append((ts, msg.get("model") or "?", c))
                 cw = usage.get("cache_creation_input_tokens") or 0
                 split = usage.get("cache_creation") if isinstance(usage.get("cache_creation"), dict) else {}
                 w1h = split.get("ephemeral_1h_input_tokens") or 0
@@ -525,6 +689,7 @@ def analyze_file(path, project, session_id, actor, agent_id=""):
                 c["cache_read"] += usage.get("cache_read_input_tokens") or 0
                 c["cache_create_1h"] += w1h
                 c["cache_create_5m"] += max(cw - w1h, 0)
+                tokens[msg.get("model") or "?"].update(c)
                 if contexts and cw >= REWRITE_MIN_TOKENS and cw > (usage.get("cache_read_input_tokens") or 0):
                     cache_rewrites.append({"ts": ts, "model": msg.get("model") or "?", "tokens": cw, "tokens_1h": w1h,
                                            "idle_s": (ts - prev_req).total_seconds() if ts and prev_req else None,
@@ -534,12 +699,14 @@ def analyze_file(path, project, session_id, actor, agent_id=""):
             for item in msg.get("content") or []:
                 if not isinstance(item, dict):
                     continue
-                if item.get("type") == "text" and item.get("text"):
-                    last_text = item["text"]
+                if item.get("type") == "text" and item.get("text") and (parse_verdict(item["text"]) or not parse_verdict(last_text)):
+                    last_text = item["text"]          # a closing remark does not replace a report with a verdict
                 if item.get("type") != "tool_use":
                     continue
                 name, inp = item.get("name"), item.get("input") or {}
                 uses[item.get("id")] = (name, inp, ts)
+                if name == HANDBACK:
+                    handbacks[item.get("id")] = str(inp.get("message") or "")
                 call_classes[classify_call(name, inp)] += 1
                 if name in ("Agent", "Task"):
                     spawns.append({"tool_use_id": item.get("id"), "type": inp.get("subagent_type") or "general-purpose",
@@ -557,6 +724,10 @@ def analyze_file(path, project, session_id, actor, agent_id=""):
                 interrupts.append(ts)
             flat = content if isinstance(content, str) else " ".join(
                 str(i.get("text") or "") for i in content or [] if isinstance(i, dict) and i.get("type") == "text")
+            if flat.startswith(COORDINATOR) and (reported or prev_type == "assistant"):
+                if last_text and not reported:
+                    reports.append((prev, last_text))
+                last_text, reported = "", False
             if "<task-notification" in flat:
                 last_trigger = "agent_finished"
             elif isinstance(content, list) and any(isinstance(i, dict) and i.get("type") == "tool_result" for i in content):
@@ -570,6 +741,10 @@ def analyze_file(path, project, session_id, actor, agent_id=""):
                     interrupts.append(ts)
                 if item.get("type") == "tool_result":
                     text = content_text(item.get("content"))
+                    report = handbacks.pop(item.get("tool_use_id"), None)
+                    if report is not None and '"success":false' not in text:      # a hook can block the delivery
+                        reports.append((ts, report))
+                        reported = True
                     cls = classify_result(text, bool(item.get("is_error")))
                     results[item.get("tool_use_id")] = (ts, cls)
                     use = uses.get(item.get("tool_use_id"))
@@ -598,6 +773,15 @@ def analyze_file(path, project, session_id, actor, agent_id=""):
         elif rtype == "cost-state":
             if cost is None or (rec.get("totalCostUSD") or 0) >= (cost.get("totalCostUSD") or 0):
                 cost = rec
+
+        if rtype in ("assistant", "user"):
+            prev_type = rtype
+
+    if not reported:                                      # the last round: a call cut off before its result, or plain text
+        reports += [(last, r) for r in list(handbacks.values())[-1:] or ([last_text] if last_text else [])]
+    verdict_log = [(when.isoformat() if when else "", lines) for when, r in reports if (lines := verdict_lines(r))]
+    verdicts = [lines[0][0] for _, lines in verdict_log]
+    rejections = [(when.isoformat(), redact_text(r)) for when, r in reports if when and any(v not in ("APPROVED", "GO") for v, _ in verdict_lines(r))]
 
     # ---- friction events
     base = {"project": project, "session": session_id, "actor": actor, "agent_id": agent_id}
@@ -673,7 +857,8 @@ def analyze_file(path, project, session_id, actor, agent_id=""):
         "first": first, "last": last, "active_s": active, "tokens": tokens, "events": events,
         "spawns": spawns, "skills": skills, "tool_calls": len(uses), "tool_errors": tool_errors,
         "api_errors": api_errors, "compactions": compactions, "cache_rewrites": cache_rewrites, "efforts": efforts, "modes": modes, "cost": cost,
-        "verdict": parse_verdict(last_text),
+        "rounds": max(len(reports), 1), "verdicts": verdicts, "verdict": verdicts[-1] if verdicts else "", "verdict_log": verdict_log, "usage_log": usage_log,
+        "rejections": rejections,
         "contexts": contexts, "call_classes": call_classes, "prs_created": prs_created, "prs_merged": prs_merged,
     }
 
@@ -755,9 +940,13 @@ def summarize_session(main, subs, rates, history=()):
             "active_min": round(a["active_s"] / 60, 1), "input": tok["input"], "output": tok["output"],
             "cache_read": tok["cache_read"], "cache_create": tok["cache_create_5m"] + tok["cache_create_1h"],
             "first_context": a["contexts"][0] if a["contexts"] else 0,
+            "model_used": max(a["tokens"], key=lambda m: a["tokens"][m]["output"], default=""),
+            "slow_step_rewrites": sum((r["idle_s"] or 0) >= AGENT_CACHE_S for r in a["cache_rewrites"]),
             "est_cost_usd": round(est, 3) if est is not None else None,
             "tool_calls": a["tool_calls"], "tool_errors": a["tool_errors"],
             "hook_asks": sum(1 for e in a["events"] if e["kind"] == "hook_ask"), "verdict": a["verdict"],
+            "verdicts": a["verdicts"], "_verdict_log": a["verdict_log"], "_usage": a["usage_log"], "rounds": a["rounds"],
+            "_rejections": a["rejections"],
             "finished": meta.get("finished"),
         })
 
@@ -842,6 +1031,7 @@ def summarize_session(main, subs, rates, history=()):
         "api_errors": main["api_errors"] + sum(a["api_errors"] for a in subs),
         "compactions": main["compactions"], "permission_modes": " ".join(sorted(main["modes"])),
         "review_spawns": sum(v for t, v in spawn_types.items() if t in REVIEW_TYPES),
+        "_usage": main["usage_log"],
         "_spawns": [{**s, "verdict": verdict_by_spawn.get(s["tool_use_id"], ""),
                      "item": canonical_item(s["keys"], prs_created)} for s in main["spawns"]],
         "_prs_merged": {canonical_item([n], prs_created): ts for n, ts in prs_merged.items()},
@@ -1032,16 +1222,16 @@ def build_report(sessions, agents, events, missing, rates, projects, since, metr
     rows = []
     for t, rs in sorted(by_type.items(), key=lambda kv: -sum(known(kv[1]))):
         mins, costs = [a["active_min"] for a in rs], known(rs)
-        verdicts = Counter(a["verdict"] for a in rs if a["verdict"])
+        verdicts = Counter(v for a in rs for v in a["verdicts"])
         models = Counter(a["model"] for a in rs)
         efforts = Counter(a["effort"] or "?" for a in rs)
-        rows.append([t, len(rs), total_of([a["est_cost_usd"] for a in rs]),
+        rows.append([t, len(rs), sum(a["rounds"] for a in rs), total_of([a["est_cost_usd"] for a in rs]),
                      f"${statistics.median(costs):.2f}" if costs else "n/a", ", ".join(f"{m} {n}" for m, n in models.most_common()),
                      ", ".join(f"{e} {n}" for e, n in efforts.most_common()),
                      f"{statistics.median([a['first_context'] for a in rs]) // 1000:.0f}k",
                      f"{statistics.median(mins):.0f}", f"{pct(mins, 0.9):.0f}", sum(a["tool_errors"] for a in rs),
                      sum(a["hook_asks"] for a in rs), ", ".join(f"{k} {v}" for k, v in verdicts.most_common()) or "-"])
-    L.append(table(["agent type", "runs", "cost", "median cost/run", "models", "effort", "starting context", "median active min",
+    L.append(table(["agent type", "runs", "rounds", "cost", "median cost/run", "models", "effort", "starting context", "median active min",
                     "p90 active min", "failed tool calls", "approval prompts", "verdicts"], rows))
     L.append("\n*failed tool calls* include ordinary non-zero exits (a failing test, `grep` with no match).\n")
 
@@ -1056,9 +1246,9 @@ def build_report(sessions, agents, events, missing, rates, projects, since, metr
             ["cost", total_of([a["est_cost_usd"] for a in sec])],
         ]))
         L.append("")
-        L.append(table(["project", "description", "item", "model", "trigger named", "verdict", "cost"],
+        L.append(table(["project", "description", "item", "model", "trigger named", "verdicts", "cost"],
                        [[a["project"], a["description"][:60], a["item"] or "-", a["model"], "yes" if a["trigger_named"] else "no",
-                         a["verdict"] or "-", money(a["est_cost_usd"])] for a in sorted(sec, key=lambda a: a["start"])]))
+                         ", ".join(a["verdicts"]) or "-", money(a["est_cost_usd"])] for a in sorted(sec, key=lambda a: a["start"])]))
         L.append("\nSince plugin 1.2.0 every security review should name its trigger, and only auth, access-rule, crypto, "
                  "payment and baseline reviews should run on opus.\n")
 
@@ -1068,10 +1258,10 @@ def build_report(sessions, agents, events, missing, rates, projects, since, metr
              ", ".join(i["verdicts"]) or "-", ("n/a" if i["cost_unknown"] and not i["agent_cost"] else f"${i['agent_cost']:.2f}" + (" +n/a" if i["cost_unknown"] else "")),
              f"{i['hours_to_merge']:.1f}" if i["hours_to_merge"] is not None else "-", i["by_type"]]
             for i in sorted(items, key=lambda i: -i["agent_cost"])]
-    L.append(table(["project", "item", "merged", "agent runs", "review runs", "review verdicts in order", "agent cost",
+    L.append(table(["project", "item", "merged", "agent runs", "review rounds", "review verdicts in order", "agent cost",
                     "hours first run → merge", "runs by type"], rows[:40]))
     L.append("\nAn item is the tracker key (GH-n, T-n) or a PR number; a PR is mapped to the key in its title when the "
-             "transcript shows it being created. *merged* = a successful `gh pr merge` in the transcripts.\n")
+             "transcript shows it being created. *merged* = a successful `gh pr merge` in the transcripts, or a commit on the integration branch that names the item.\n")
 
     # 8. sessions
     L.append("## 8. Sessions\n")
@@ -1131,7 +1321,7 @@ def checkpoint_metrics(sessions, agents, events):
     reqs, big = sum(s["requests_main"] for s in ps), sum(s["large_ctx_requests"] for s in ps)
     calls = sum(s["calls_orchestrate"] + s["calls_investigate"] + s["calls_hands_on"] + s["calls_read"] + s["calls_other"] for s in ps)
     costs = [s["cost_usd"] for s in ps if s["cost_usd"] is not None]
-    reviews = [a for a in ags if a["type"] in REVIEW_TYPES and a["verdict"]]
+    verdicts = [v for a in ags if a["type"] in REVIEW_TYPES for v in a["verdicts"]]
     sec = [a for a in ags if a["type"] == "security-reviewer"]
     known_item_costs = [i["agent_cost"] for i in merged if not i["cost_unknown"]]
 
@@ -1156,7 +1346,7 @@ def checkpoint_metrics(sessions, agents, events):
         "M6_cost_per_session": round(sum(costs) / len(costs), 2) if costs else None,
         "M6_lead_share": ratio(lead, lead + agc),
         "M7_review_runs_per_merged_item": round(sum(i["review_runs"] for i in merged) / len(merged), 2) if merged else None,
-        "M7_changes_requested_share": ratio(sum(1 for a in reviews if a["verdict"] == "CHANGES REQUESTED"), len(reviews)),
+        "M7_changes_requested_share": ratio(verdicts.count("CHANGES REQUESTED"), len(verdicts)),
         "M8_lead_requests_over_250k_share": ratio(big, reqs),
         "M8_lead_context_median": int(statistics.median([s["ctx_median"] for s in ps])) if ps else None,
         "M8_lead_requests_per_session": per(reqs),
@@ -1205,14 +1395,15 @@ def item_rows(sessions, agents):
         if not a["item"]:
             continue
         key = (a["project"], a["item"])
-        it = items.setdefault(key, {"project": a["project"], "item": a["item"], "runs": 0, "review_runs": 0, "verdicts": [],
+        it = items.setdefault(key, {"project": a["project"], "item": a["item"], "runs": 0, "review_runs": 0, "verdicts": [], "first_verdicts": {},
                                     "agent_cost": 0.0, "cost_unknown": False, "types": Counter()})
         it["runs"] += 1
         it["types"][a["type"]] += 1
         if a["type"] in REVIEW_TYPES:
-            it["review_runs"] += 1
-            if a["verdict"]:
-                it["verdicts"].append(a["verdict"])
+            it["review_runs"] += a["rounds"]
+            it["verdicts"] += a["verdicts"]
+            if a["verdicts"]:
+                it["first_verdicts"].setdefault(a["type"], a["verdicts"][0])
         if a["est_cost_usd"] is None:
             it["cost_unknown"] = True
         else:
@@ -1224,7 +1415,8 @@ def item_rows(sessions, agents):
     for key, it in items.items():
         m = merged_at.get(key)
         it["merged"] = m is not None
-        it["hours_to_merge"] = (m - first_run[key]).total_seconds() / 3600 if m and key in first_run else None
+        hours = (m - first_run[key]).total_seconds() / 3600 if m and key in first_run else None
+        it["hours_to_merge"] = hours if hours is None or hours >= 0 else None      # merged before the first run in this window
         it["by_type"] = ", ".join(f"{t} {n}" for t, n in it.pop("types").most_common())
         out.append(it)
     return out
@@ -1238,12 +1430,13 @@ def write_outputs(out_dir, sessions, agents, events, report):
         for e in events:
             fh.write(json.dumps(e, ensure_ascii=False) + "\n")
     srows = [{k: v for k, v in s.items() if not k.startswith("_")} for s in sessions]
-    for name, rows in (("sessions.csv", srows), ("agents.csv", agents)):
+    arows = [{k: v for k, v in a.items() if not k.startswith("_")} for a in agents]
+    for name, rows in (("sessions.csv", srows), ("agents.csv", arows)):
         with open(os.path.join(out_dir, name), "w", newline="", encoding="utf-8") as fh:
             if rows:
                 w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
                 w.writeheader()
-                w.writerows(rows)
+                w.writerows({k: ", ".join(v) if isinstance(v, list) else v for k, v in r.items()} for r in rows)
     with open(os.path.join(out_dir, "report.md"), "w", encoding="utf-8") as fh:
         fh.write(report)
 
@@ -1278,6 +1471,9 @@ def main(argv=None):
         sessions = [s for s in sessions if s["session"] in keep]
         agents = [a for a in agents if a["session"] in {k[:8] for k in keep}]
         events = [e for e in events if e["session"] in keep]
+    starts = [parse_ts(s["start"]) for s in sessions if s["start"]]
+    if starts:
+        add_git_merges(sessions, args.project, lo or since or min(starts))
     baseline = None
     if args.baseline:
         with open(args.baseline, encoding="utf-8") as fh:

@@ -15,7 +15,7 @@ You report to the **team-lead**, who assigns your issues, reviews your work and 
 
 **Before starting:** follow the preloaded `team-playbook`: read `.claude/dev-team.json`, the stack pack, the layer files for `stack.layers` and `docs/TOOLING.md`, the tracker adapter and enabled integrations (e.g. `supabase.md`). Read `docs/ARCHITECTURE.md`, ADRs, `docs/LESSONS.md` and your issue. You run in an isolated git worktree: work only there.
 
-**Workflow per issue** (steps 2 to 7 follow the build loop in playbook section 3a)
+**Workflow per issue** (steps 2 to 7 follow the build loop in playbook section 3a, including its proof and docs steps)
 1. Move the issue to In Progress with a comment; branch `feat/<KEY>-<slug>` from `branches.integration`.
 2. Schema changes only through new migrations; never edit an applied migration. Validate locally (or on a development database/branch) — never against production.
 3. Security by default: access rules on every table (e.g. RLS enabled with explicit per-role policies), ownership checks from the authenticated identity, privileged functions only when needed and locked down, input validation at every boundary, parameterized queries, no privileged keys in client code. Run the platform's security/performance advisors when available and fix findings.

@@ -1,6 +1,6 @@
 # `docs/STATUS.md` format
 
-The team's shared memory. Every agent's handoff block is appended here; the team-lead keeps the header current. Task progress itself lives in the tracker. Write the prose in `language.docs`; keep the headings below so tools can find sections.
+The team's shared memory, kept by the team-lead: stage, gates, decisions, open questions and risks. Task progress lives in the tracker, and agents' full reports in the handoff store (playbook section 3b). Write the prose in `language.docs`; keep the headings below so tools can find sections.
 
 ```markdown
 # Project status: <project.name>
@@ -38,23 +38,7 @@ The team's shared memory. Every agent's handoff block is appended here; the team
 | `commands.test` — `<command>` | pass / fail / not-run | first failing line, or why not run |
 
 ## Handoff log
-<!-- newest first -->
-```
-
-## Handoff block (every agent returns this; the team-lead appends it for the security-reviewer)
-
-```markdown
-### <YYYY-MM-DD HH:MM> · <agent-name> · <stage>
-**Summary:** 3–10 lines.
-**Tracker:** <KEY-12> → In Review (plus issues created/updated)
-**Deliverables:** files / PRs / design links / deployments.
-**Checks run:** command → pass/fail (paste the failing line, not the whole log). Name any check that could not run, including tools listed in `docs/TOOLING.md` that are not installed.
-**Counts:** derived from your own findings table (e.g. 1 high, 4 medium), never estimated.
-**Synced with:** <integration branch> @ <short sha> (implementation PRs)
-**Decisions:** ... (ADR-xxxx if relevant)
-**Assumptions:** ...
-**Blockers / questions:** ... (addressed to whom)
-**Next:** <agent-name> — <what>
+<!-- the team-lead, one line per round, newest first: date, what merged, the next step -->
 ```
 
 ## Stage summary (team-lead to the user)

@@ -126,6 +126,71 @@ class Fixture(unittest.TestCase):
         self.tmp.cleanup()
 
 
+def handback(tid, message):
+    return tool_use(tid, "SubagentHandback", {"message": message})
+
+
+def delivered(sec, tid, ok=True):
+    note = "Report delivered to your caller." if ok else "Your report wasn't delivered because a SubagentStop hook blocked it."
+    return result(sec, tid, [{"type": "text", "text": json.dumps({"success": ok, "message": note}, separators=(",", ":"))}])
+
+
+def coordinator(sec, text="Re-review the fixes"):
+    return {"type": "user", "timestamp": ts(sec), "message": {"role": "user", "content": f"The coordinator sent a message while you were working:\n{text}"}}
+
+
+class RoundTests(unittest.TestCase):
+    """An agent that is resumed reports more than once in one transcript."""
+
+    def rounds(self, records):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "agent-x.jsonl")
+            write_jsonl(path, records)
+            a = insights.analyze_file(path, "p", "s", "qa-engineer", "x")
+        return a["rounds"], a["verdicts"]
+
+    def text(self, sec, mid, text):
+        return assistant(sec, mid, [{"type": "text", "text": text}])
+
+    def test_reports_through_the_handback_tool(self):
+        got = self.rounds([assistant(1, "a", [handback("h1", "VERDICT: CHANGES REQUESTED\n1 major")]), delivered(2, "h1"),
+                           self.text(3, "b", "Report sent."), coordinator(60),
+                           assistant(70, "c", [handback("h2", "VERDICT: APPROVED")]), delivered(71, "h2")])
+        self.assertEqual(got, (2, ["CHANGES REQUESTED", "APPROVED"]))
+
+    def test_a_blocked_handback_is_not_a_round(self):
+        got = self.rounds([assistant(1, "a", [handback("h1", "VERDICT: CHANGES REQUESTED")]), delivered(2, "h1", ok=False),
+                           assistant(3, "b", [handback("h2", "VERDICT: CHANGES REQUESTED\n```handoff```")]), delivered(4, "h2")])
+        self.assertEqual(got, (1, ["CHANGES REQUESTED"]))
+
+    def test_reports_as_text(self):
+        got = self.rounds([self.text(1, "a", "VERDICT: CHANGES REQUESTED"), coordinator(60), self.text(61, "b", "Looking"),
+                           self.text(90, "c", "VERDICT: APPROVED")])
+        self.assertEqual(got, (2, ["CHANGES REQUESTED", "APPROVED"]))
+
+    def test_a_closing_remark_does_not_replace_the_verdict(self):
+        got = self.rounds([self.text(1, "a", "VERDICT: APPROVED (T-1 fixes)"), self.text(9, "b", "The verdict above stands: **APPROVED**.")])
+        self.assertEqual(got, (1, ["APPROVED"]))
+
+    def test_verdict_lines_name_their_items(self):
+        text = "VERDICT: CHANGES REQUESTED (T-25, feat/T-25-x)\n**VERDICT: APPROVED** (PR #13)\nEarlier I wrote VERDICT: BLOCKED."
+        self.assertEqual(insights.verdict_lines(text), [("CHANGES REQUESTED", ["T-25"]), ("APPROVED", ["#13"])])
+        self.assertEqual(insights.verdict_lines("All good. VERDICT: APPROVED"), [("APPROVED", [])])
+        self.assertEqual(insights.verdict_lines("no verdict yet"), [])
+
+    def test_a_message_in_the_middle_of_work_does_not_end_the_round(self):
+        got = self.rounds([self.text(1, "a", "Looking"), assistant(2, "b", [tool_use("t", "Bash", {"command": "ls"})]), result(3, "t"),
+                           coordinator(4, "also check X"), self.text(5, "c", "VERDICT: APPROVED")])
+        self.assertEqual(got, (1, ["APPROVED"]))
+
+    def test_an_item_counts_every_round_of_its_reviewers(self):
+        row = {"project": "p", "item": "T-1", "start": "1", "type": "qa-engineer", "est_cost_usd": 1.0, "rounds": 2,
+               "verdicts": ["CHANGES REQUESTED", "APPROVED"]}
+        item, = insights.item_rows([], [row])
+        self.assertEqual(item["first_verdicts"], {"qa-engineer": "CHANGES REQUESTED"})
+        self.assertEqual((item["verdicts"], item["review_runs"], item["runs"]), (["CHANGES REQUESTED", "APPROVED"], 2, 1))
+
+
 class HelperTests(unittest.TestCase):
     def test_encoding_matches_claude_code_layout(self):
         self.assertEqual(insights.encode_project_path("/Users/a/Dev/Her"), "-Users-a-Dev-Her")
@@ -154,6 +219,9 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(cat("Bash", {"command": "rtk proxy git commit -q -m x"}), "git commit")
         self.assertEqual(cat("Bash", {"command": "git push origin --delete feat/x"}), "git push --delete")
         self.assertEqual(cat("Edit", {"file_path": "a"}), "tool:Edit")
+        self.assertEqual(cat("Bash", {"command": "make build"}), "other:make")
+        self.assertEqual(cat("Bash", {"command": "MSG='a private\nnote' run"}), "other:run")
+        self.assertEqual(cat("Bash", {"command": "'quoted text' x"}), "other")
 
 
 class CollectTests(Fixture):
@@ -240,9 +308,11 @@ class CollectTests(Fixture):
         self.assertAlmostEqual(p["s"]["parallel_share"], 45 / 75, places=3)
 
     def test_first_pass_approval_share(self):
-        items = [{"verdicts": ["APPROVED"]}, {"verdicts": ["CHANGES REQUESTED", "APPROVED"]}, {"verdicts": []},
-                 {"verdicts": ["APPROVED", "APPROVED"]}]
-        self.assertAlmostEqual(insights.first_pass_share(items), 2 / 3, places=3)
+        ok, no = "APPROVED", "CHANGES REQUESTED"
+        items = [{"first_verdicts": {"qa-engineer": ok}}, {"first_verdicts": {"qa-engineer": no}}, {"first_verdicts": {}},
+                 {"first_verdicts": {"security-reviewer": ok, "qa-engineer": no}},      # one reviewer's yes does not hide the other's no
+                 {"first_verdicts": {"security-reviewer": ok, "qa-engineer": ok}}]
+        self.assertAlmostEqual(insights.first_pass_share(items), 2 / 4, places=3)
 
     def test_github_quality_from_prs_and_ci(self):
         prs = [
@@ -287,6 +357,29 @@ class CollectTests(Fixture):
         q = insights.github_quality(["/p"], datetime(2026, 12, 9, tzinfo=timezone.utc), gh=fake_gh)
         # only #2 is reworked (#5 fixes its own file); shared docs, tests and styles.css (4 PRs) do not count
         self.assertEqual(q["Q3_rework_share"], round(1 / 5, 3))
+
+    def test_merged_prs_with_their_ci_state_and_the_prs_they_repair(self):
+        def check(conclusion, run):
+            return {"name": "ci", "conclusion": conclusion, "detailsUrl": f"https://github.com/o/r/actions/runs/{run}/job/9"}
+
+        def pr(n, title, day, rollup, path):
+            return {"number": n, "title": title, "mergedAt": f"2026-12-{day}T10:00:00Z", "files": [{"path": path}], "statusCheckRollup": rollup}
+        prs = [pr(1, "feat: a", 10, [check("SUCCESS", 1), check("SKIPPED", 1)], "a.py"), pr(2, "fix: a again", 12, [check("FAILURE", 2)], "a.py"),
+               pr(3, "feat: b", 12, [check("FAILURE", 3)], "b.py"), pr(4, "feat: c", 12, [], "c.py"), pr(5, "fix: a late", 25, [check("", 5)], "a.py")]
+
+        def fake_gh(args, cwd):
+            if args[0] == "repo":
+                return {"nameWithOwner": "o/r", "defaultBranchRef": {"name": "main"}}
+            if args[0] == "pr":
+                return prs
+            return {"jobs": [{"steps": [] if "/runs/3/" in args[1] else [{"conclusion": "failure"}]}]}
+        rows = insights.merged_prs("/p", datetime(2026, 12, 9, tzinfo=timezone.utc), gh=fake_gh)
+        self.assertEqual({r["number"]: r["ci"] for r in rows}, {1: "green", 2: "red", 3: "not started", 4: "none", 5: "pending"})
+        self.assertEqual({r["number"]: r["repairs"] for r in rows if r["repairs"]}, {2: [1]})
+        self.assertIsNone(insights.merged_prs("/p", None, gh=lambda args, cwd: None))
+        dropped = [1]
+        flaky = insights.merged_prs("/p", datetime(2026, 12, 9, tzinfo=timezone.utc), gh=lambda args, cwd: dropped.pop() and None if args[0] == "pr" and dropped else fake_gh(args, cwd))
+        self.assertEqual(flaky, rows)
 
     def test_ci_runs_that_never_started_are_not_failures(self):
         runs = [{"databaseId": 1, "conclusion": "success", "createdAt": "2026-12-11T00:00:00Z"},
@@ -382,7 +475,7 @@ class CollectTests(Fixture):
         s1 = next(s for s in sessions if s["session"] == "s1")
         self.assertEqual((s1["cost_usd"], s1["cost_source"]), (None, "n/a"))
         report = insights.build_report(sessions, agents, events, missing, rates, [PROJECT], None)
-        self.assertIn("| qa-engineer | 1 | n/a |", report)  # unknown, not $0.00
+        self.assertIn("| qa-engineer | 1 | 1 | n/a |", report)  # unknown, not $0.00
         self.assertNotIn("$0.00", report)
 
     def test_session_without_cost_state_is_estimated_from_fitted_prices(self):

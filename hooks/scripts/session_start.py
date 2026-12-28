@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import sys
+import time
 
 PLUGIN_ROOT = os.environ.get("CLAUDE_PLUGIN_ROOT") or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 PLAYBOOK = os.path.join(PLUGIN_ROOT, "skills", "team-playbook", "references")
@@ -34,6 +36,8 @@ LAYER_NAMES = {
     "linux-host": {"nftables.conf", "squid.conf"},
 }
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "dist", "build", ".next", "vendor", "__pycache__", ".claude", "extras"}
+HEALTH_DAYS = 3                 # remind the user after this many days without a health check
+BACKLOG_MAX_BYTES = 60_000
 MAX_DEPTH = 4
 MAX_ENTRIES = 5000
 
@@ -72,6 +76,21 @@ def read_json(path: str):
         return None, None
     except (OSError, ValueError) as exc:
         return None, str(exc)
+
+
+def health_reminder(now: float | None = None) -> str:
+    """One line when the team health check is due, else an empty string."""
+    folder = os.path.join(os.environ.get("DEV_TEAM_INSIGHTS_DIR") or os.path.expanduser("~/.dev-team-insights"), "health")
+    try:
+        newest = max((os.path.getmtime(os.path.join(folder, d)) for d in os.listdir(folder)), default=None)
+    except OSError:
+        newest = None
+    days = None if newest is None else int(((now or time.time()) - newest) // 86400)
+    if days is not None and days < HEALTH_DAYS:
+        return ""
+    when = "has never run" if days is None else f"last ran {days} days ago"
+    return (f"The team health check {when}. In your first reply, tell the user in one line that /team-health shows stuck work, "
+            "rising agent cost and slow approvals; don't run it unasked.")
 
 
 def main() -> int:
@@ -122,6 +141,14 @@ def main() -> int:
     if tracker == "local" and not os.path.isfile(os.path.join(project, "docs", "BACKLOG.md")):
         issues.append("docs/BACKLOG.md is missing for the local tracker")
 
+    backlog = os.path.join(project, "docs", "BACKLOG.md")
+    if tracker == "local" and os.path.isfile(backlog) and os.path.getsize(backlog) > BACKLOG_MAX_BYTES:
+        issues.append(f"docs/BACKLOG.md is {os.path.getsize(backlog) // 1000} KB, and agents in worktrees read an old copy of it "
+                      "(GitHub Issues is the alternative; the user decides)")
+    has_production = any(isinstance(e, dict) and e.get("production") is True for e in (cfg.get("environments") or []))
+    if has_production and not (cfg.get("commands") or {}).get("release_verify"):
+        issues.append("a production environment exists but commands.release_verify is empty: nothing checks what was released")
+
     mcp, mcp_err = read_json(os.path.join(project, ".mcp.json"))
     servers = {k.lower() for k in ((mcp or {}).get("mcpServers") or {})}
     if mcp_err:
@@ -149,6 +176,11 @@ def main() -> int:
     ]
     if issues:
         lines.append("Config drift: " + "; ".join(issues) + ". The project-setup skill (sync mode) reconciles this.")
+    lines.append(f"Live team state and stored handoffs: python3 -I {shlex.quote(os.path.join(PLUGIN_ROOT, 'tools', 'insights', 'live.py'))} "
+                 f"--project {shlex.quote(project)} [--item KEY]")
+    reminder = health_reminder()
+    if reminder:
+        lines.append(reminder)
     print("\n".join(lines))
     return 0
 

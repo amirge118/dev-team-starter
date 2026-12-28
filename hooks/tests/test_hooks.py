@@ -10,7 +10,9 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+import unittest.mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 GUARD = os.path.join(ROOT, "hooks", "scripts", "guard.py")
@@ -400,6 +402,31 @@ class SessionStartTests(unittest.TestCase):
             self.assertIn("not in project .mcp.json: figma", out)
             self.assertIn("docs/BACKLOG.md is missing", out)
             self.assertIn("docs/STATUS.md is missing", out)
+
+    def test_release_verify_backlog_size_and_health_reminder(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, ".claude"))
+            os.makedirs(os.path.join(d, "docs"))
+            with open(os.path.join(d, "docs", "BACKLOG.md"), "w") as fh:
+                fh.write("x" * 70_000)
+            cfg = dict(CONFIG, environments=[{"name": "vm", "production": True}], tracker={"type": "local"}, commands={})
+            path = os.path.join(d, ".claude", "dev-team.json")
+            with open(path, "w") as fh:
+                json.dump(cfg, fh)
+            data = os.path.join(d, ".dev-team-insights")
+            with unittest.mock.patch.dict(os.environ, {"HOME": d}):
+                out = run(SESSION, {"cwd": d}, d).stdout
+                for text in ("release_verify is empty", "BACKLOG.md is 70 KB", "health check has never run", "live.py --project"):
+                    self.assertIn(text, out)
+                os.makedirs(os.path.join(data, "health", "a"))
+                self.assertNotIn("health check", run(SESSION, {"cwd": d}, d).stdout)
+                old = time.time() - 5 * 86400
+                os.utime(os.path.join(data, "health", "a"), (old, old))
+                with open(path, "w") as fh:
+                    json.dump(dict(cfg, commands={"release_verify": "./verify.sh"}), fh)
+                out = run(SESSION, {"cwd": d}, d).stdout
+                self.assertIn("last ran 5 days ago", out)
+                self.assertNotIn("release_verify is empty", out)
 
     def test_v1_config_is_flagged_for_migration(self):
         with tempfile.TemporaryDirectory() as d:
